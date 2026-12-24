@@ -1,0 +1,1 @@
+{"extends":"../frontend/tsconfig.json","compilerOptions":{"jsx":"react-jsx","paths":{"@/*":["../frontend/*"]}},"include":["./*.ts","../frontend/components/**/*.tsx"]}
