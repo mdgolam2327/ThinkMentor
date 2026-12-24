@@ -15,4 +15,14 @@ try{
   console.warn("Monaco assets unavailable. Code tab will use plain text editing.")
  }
 }
-export default {poweredByHeader:false,devIndicators:false,experimental:{cpus:2},async headers(){return [{source:"/:path*",headers:[{key:"X-Frame-Options",value:"DENY"},{key:"Referrer-Policy",value:"no-referrer"},{key:"X-Content-Type-Options",value:"nosniff"}]}]}}
+const rootDir=path.resolve(fileURLToPath(new URL(".",import.meta.url)))
+export default {
+ poweredByHeader:false,
+ devIndicators:false,
+ experimental:{cpus:2},
+ webpack(config){
+  config.resolve.alias={...(config.resolve.alias??{}),"@":rootDir}
+  return config
+ },
+ async headers(){return [{source:"/:path*",headers:[{key:"X-Frame-Options",value:"DENY"},{key:"Referrer-Policy",value:"no-referrer"},{key:"X-Content-Type-Options",value:"nosniff"}]}]}
+}
