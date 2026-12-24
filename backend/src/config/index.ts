@@ -7,9 +7,24 @@ if(!["production","test"].includes(process.env.NODE_ENV??"")&&existsSync(file))p
 const env=process.env
 export const digest=(s:string)=>createHash("sha256").update(s).digest("hex")
 const value=(s:string)=>env[s]?.trim()||""
+export function parseTrustProxy(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg)):boolean|number{
+ const raw=e.TRUST_PROXY?.trim().toLowerCase()
+ if(!raw)return e.RENDER?.trim().toLowerCase()==="true"?1:false
+ if(raw==="false"||raw==="0")return false
+ if(raw==="true"){
+  warn("TRUST_PROXY=true is overly permissive for IP rate limiting; using 1 proxy hop instead.")
+  return 1
+ }
+ const n=z.coerce.number().int().min(0).max(10).safeParse(raw)
+ if(!n.success){
+  warn("TRUST_PROXY invalid value; defaulting to false.")
+  return false
+ }
+ return n.data
+}
 export const config={
  port:z.coerce.number().int().min(1).max(65535).parse(env.PORT||4000),
- trustProxy:(raw=>{if(!raw||raw==="false")return false;if(raw==="true")return true;const n=z.coerce.number().int().min(0).max(10).safeParse(raw);return n.success?n.data:false})(value("TRUST_PROXY")),
+ trustProxy:parseTrustProxy(env),
  origins:value("ALLOWED_ORIGINS").split(",").map(x=>x.trim()).filter(x=>/^https?:\/\//.test(x)&&URL.canParse(x)&&new URL(x).origin===x),
 }
 const vars={

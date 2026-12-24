@@ -10,7 +10,8 @@ import {answerMentor,hintMentor} from "../services/mentor.js"
 import * as v from "../validation/index.js"
 const aiRouter=new AiRouter(new MemoryHealth())
 const chatLimit=rateLimit({windowMs:60000,limit:30,handler:()=>{throw new Problem(429,"rate","Too many mentor requests. Try again in one minute.")}})
-const localizedUnavailable=(lang:string)=>lang==="bn"?"মেন্টর এখন উপলব্ধ নেই। backend/.env.local-এ AI provider key, AI_ALLOWED_PROVIDERS এবং spending cap যাচাই করে আবার চেষ্টা করো।":lang==="hi"?"मेंटर अभी उपलब्ध नहीं है। backend/.env.local में AI provider key, AI_ALLOWED_PROVIDERS और spending cap जाँचकर फिर कोशिश करें।":"Mentor unavailable. Check backend/.env.local AI provider keys, AI_ALLOWED_PROVIDERS, and spending limits, then retry."
+const configHint=()=>process.env.NODE_ENV==="production"?"server environment variables":"backend/.env.local"
+const localizedUnavailable=(lang:string)=>lang==="bn"?`মেন্টর এখন উপলব্ধ নেই। ${configHint()}-এ AI provider key, AI_ALLOWED_PROVIDERS এবং spending cap যাচাই করে আবার চেষ্টা করো।`:lang==="hi"?`मेंटर अभी उपलब्ध नहीं है। ${configHint()} में AI provider key, AI_ALLOWED_PROVIDERS और spending cap जाँचकर फिर कोशिश करें।`:`Mentor unavailable. Check ${configHint()} for AI provider keys, AI_ALLOWED_PROVIDERS, and spending limits, then retry.`
 export const api=Router()
 api.get("/config",(_,res)=>res.json({
  providers:providerNames,

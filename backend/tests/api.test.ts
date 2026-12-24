@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import {createServer} from "node:http"
 import {Duplex} from "node:stream"
 process.env.ALLOWED_ORIGINS="https://allowed.example"
+process.env.TRUST_PROXY="1"
+const {parseTrustProxy}=await import("../src/config/index.js")
 const {app}=await import("../src/app.js")
 // Drive Node's real HTTP parser and Express stack without binding any port.
 function http(path:string,headers="",method="GET",body=""):Promise<string>{
@@ -47,4 +49,37 @@ test("stateless two-track health, config, CORS, validation and chat endpoints wi
  assert.match(answerNoAi,/503 Service Unavailable/);assert.match(answerNoAi,/"code":"unavailable"/)
  const badJson=await http("/api/chat/hint","Content-Type: application/json\r\n","POST","{invalid")
  assert.match(badJson,/400 Bad Request/);assert.match(badJson,/"code":"invalid"/);assert.match(badJson,/"requestId":"/)
+})
+test("parseTrustProxy handles Render defaults safely and avoids permissive true",()=>{
+ const warnings:string[]=[]
+ const warn=(m:string)=>warnings.push(m)
+ assert.equal(parseTrustProxy({},warn),false)
+ assert.equal(parseTrustProxy({RENDER:"true"},warn),1)
+ assert.equal(parseTrustProxy({RENDER:"true",TRUST_PROXY:"0"},warn),false)
+ assert.equal(parseTrustProxy({TRUST_PROXY:"1"},warn),1)
+ assert.equal(parseTrustProxy({TRUST_PROXY:"2"},warn),2)
+ assert.equal(parseTrustProxy({TRUST_PROXY:"false"},warn),false)
+ assert.equal(parseTrustProxy({TRUST_PROXY:"true"},warn),1)
+ assert.equal(parseTrustProxy({TRUST_PROXY:"invalid"},warn),false)
+ assert.equal(warnings.length,2)
+})
+test("X-Forwarded-For with TRUST_PROXY=1 emits no ERR_ERL errors and isolates 30/min chat limits per client IP",async()=>{
+ const logged:string[]=[]
+ const origError=console.error
+ console.error=(...args:unknown[])=>{logged.push(args.map(String).join(" "))}
+ try{
+  const body=JSON.stringify({problem:"Two sum",track:"technical",subject:"C++",language:"en",action:"followup",message:"Give complete C++ code",history:[],hintsGiven:0})
+  for(let i=0;i<30;i++){
+   const res=await http("/api/chat/hint","Content-Type: application/json\r\nX-Forwarded-For: 203.0.113.10\r\n","POST",body)
+   assert.match(res,/200 OK/)
+  }
+  const blocked=await http("/api/chat/hint","Content-Type: application/json\r\nX-Forwarded-For: 203.0.113.10\r\n","POST",body)
+  assert.match(blocked,/429 Too Many Requests/);assert.match(blocked,/"code":"rate"/)
+  const otherClient=await http("/api/chat/hint","Content-Type: application/json\r\nX-Forwarded-For: 203.0.113.20\r\n","POST",body)
+  assert.match(otherClient,/200 OK/)
+ }finally{
+  console.error=origError
+ }
+ assert.equal(logged.some(m=>/ERR_ERL_/.test(m)),false,"unexpected express-rate-limit validation error: "+logged.join("; "))
+ assert.equal(app.get("trust proxy"),1)
 })
