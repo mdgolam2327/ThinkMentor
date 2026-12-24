@@ -30,9 +30,13 @@ api.post("/chat/hint",chatLimit,async(req,res)=>{
   const result=await hintMentor(item,aiRouter.turn(req.ip||"anon",ctrl.signal))
   res.json(result)
  }catch(e){
-  if(e instanceof Unavailable)throw new Problem(503,"unavailable",localizedUnavailable(item.language))
+  if(e instanceof Unavailable){
+   console.error("Mentor 503 unavailable",{requestId:res.locals.requestId,endpoint:"/api/chat/hint",reason:e.reason,attempts:e.attempts,details:e.details})
+   throw new Problem(503,"unavailable",localizedUnavailable(item.language))
+  }
   if(e instanceof Fault&&e.reason==="stop")throw new Problem(400,"refusal","This request could not be completed due to safety policy.")
   if(ctrl.signal.aborted)throw new Problem(499,"cancelled","Request cancelled.")
+  console.error("Mentor 503 offline",{requestId:res.locals.requestId,endpoint:"/api/chat/hint",error:e instanceof Fault?`${e.reason}:${e.status??""}`:"unexpected"})
   throw new Problem(503,"offline","Could not reach an AI provider. Please retry.")
  }
 })
@@ -44,10 +48,17 @@ api.post("/chat/answer",chatLimit,async(req,res)=>{
   const result=await answerMentor(item,aiRouter.turn(req.ip||"anon",ctrl.signal))
   res.json(result)
  }catch(e){
-  if(e instanceof Unavailable)throw new Problem(503,"unavailable",localizedUnavailable(item.language))
+  if(e instanceof Unavailable){
+   console.error("Mentor 503 unavailable",{requestId:res.locals.requestId,endpoint:"/api/chat/answer",reason:e.reason,attempts:e.attempts,details:e.details})
+   throw new Problem(503,"unavailable",localizedUnavailable(item.language))
+  }
   if(e instanceof Fault&&e.reason==="stop")throw new Problem(400,"refusal","This request could not be completed due to safety policy.")
-  if(e instanceof Fault)throw new Problem(503,"offline","Provider returned an incomplete answer. Please retry.")
+  if(e instanceof Fault){
+   console.error("Mentor 503 partial",{requestId:res.locals.requestId,endpoint:"/api/chat/answer",error:`${e.reason}:${e.status??""}`})
+   throw new Problem(503,"offline","Provider returned an incomplete answer. Please retry.")
+  }
   if(ctrl.signal.aborted)throw new Problem(499,"cancelled","Request cancelled.")
+  console.error("Mentor 503 offline",{requestId:res.locals.requestId,endpoint:"/api/chat/answer",error:"unexpected"})
   throw new Problem(503,"offline","Could not reach an AI provider. Please retry.")
  }
 })

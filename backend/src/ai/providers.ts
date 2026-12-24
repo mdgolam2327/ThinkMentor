@@ -5,7 +5,7 @@ export type Job={system:string,input:string,schema:Record<string,unknown>,langua
 export type Output={text:string,tokens:number}
 export type Adapter=(route:Route,job:Job,signal:AbortSignal,price:number)=>Promise<Output>
 export class Fault extends Error{
- constructor(public reason:"stop"|"exhausted"|"key"|"temporary"|"partial"|"config",public wait?:number){super(reason)}
+ constructor(public reason:"stop"|"exhausted"|"key"|"temporary"|"partial"|"config",public wait?:number,public status?:number){super(reason)}
 }
 function delay(h:Headers,body:string){
  const a=h.get("retry-after")||""
@@ -24,14 +24,14 @@ export function normalize(status:number,data:unknown,h=new Headers()):Fault{
  const wait=delay(h,msg)
  const limitSource=typeof data==="object"&&data!==null?"limit_source" in data?String((data as {limit_source?:unknown}).limit_source):String((data as {error?:{metadata?:{limit_source?:unknown}}})?.error?.metadata?.limit_source??""):""
  const source=limitSource.toLowerCase()
- if(/account[_ -]suspend|suspend|content[_ -]policy|policy[_ -]violation|refusal|moderation|safety|content[_ -]filter|prohibited|abuse|account[_ -]disabled|terms[_ -]of[_ -]service/.test(msg))return new Fault("stop")
- if(status===401||/invalid[_ -](api[_ -])?(key|token)|key.invalid|key.revoked|api key not valid|authentication error|api_key_invalid/.test(msg))return new Fault("key")
- if(status===402&&(source==="openrouter_in_flight_budget"||wait||h.has("retry-after")||/in[_ -]flight/.test(msg)))return new Fault("temporary",wait)
- if(status===402||source==="openrouter_credits"||source==="openrouter_key_limit"||/insufficient[_ -](credits?|quota|balance|funds)|credit[s ]*(_| )?(exhausted|depleted)|billing[_ -](hard.limit|quota|exhausted)|daily.limit.exceeded|exceeded your current quota|requestsperday|perdayperproject|balance.too.low/.test(msg))return new Fault("exhausted",wait)
- if(status===429||status>=500||status===408||/rate[_ -]limit|overloaded|resource_exhausted|temporar/.test(msg))return new Fault("temporary",wait)
- if(status===404||/model.not.found|unknown model|unsupported parameter/.test(msg))return new Fault("config")
- if(status>=400&&status<500)return new Fault("stop")
- return new Fault("temporary",wait)
+ if(/account[_ -]suspend|suspend|content[_ -]policy|policy[_ -]violation|refusal|moderation|safety|content[_ -]filter|prohibited|abuse|account[_ -]disabled|terms[_ -]of[_ -]service/.test(msg))return new Fault("stop",undefined,status)
+ if(status===401||/invalid[_ -](api[_ -])?(key|token)|key.invalid|key.revoked|api key not valid|authentication error|api_key_invalid/.test(msg))return new Fault("key",undefined,status)
+ if(status===402&&(source==="openrouter_in_flight_budget"||wait||h.has("retry-after")||/in[_ -]flight/.test(msg)))return new Fault("temporary",wait,status)
+ if(status===402||source==="openrouter_credits"||source==="openrouter_key_limit"||/insufficient[_ -](credits?|quota|balance|funds)|credit[s ]*(_| )?(exhausted|depleted)|billing[_ -](hard.limit|quota|exhausted)|daily.limit.exceeded|exceeded your current quota|requestsperday|perdayperproject|balance.too.low/.test(msg))return new Fault("exhausted",wait,status)
+ if(status===429||status>=500||status===408||/rate[_ -]limit|overloaded|resource_exhausted|temporar/.test(msg))return new Fault("temporary",wait,status)
+ if(status===404||/model[_ -]not[_ -]found|model[_ -]decommissioned|unknown model|unknown name|unsupported parameter|no endpoints found|does not support|json[_ -]schema|response[_ -]format|responsejsonschema|invalid value for|maximum context length|context[_ -]length|invalid account/.test(msg))return new Fault("config",undefined,status)
+ if(status>=400&&status<500)return new Fault("stop",undefined,status)
+ return new Fault("temporary",wait,status)
 }
 const google="https://generativelanguage.googleapis.com"
 const usage=z.number().int().min(0).max(10000000).catch(0)
@@ -41,7 +41,12 @@ export function createAdapter(transport:typeof fetch=fetch):Adapter{
  const call=async(url:string,init:RequestInit)=>{
  const resp=await transport(url,{...init,redirect:"error",signal})
  if(resp.status>=300&&resp.status<400)throw new Fault("config")
- if(!resp.ok)throw normalize(resp.status,await resp.text().catch(()=>""),resp.headers)
+ if(!resp.ok){
+  const rawText=await resp.text().catch(()=>"")
+  let parsedBody:unknown=rawText
+  try{parsedBody=JSON.parse(rawText)}catch{/* leave as raw string */}
+  throw normalize(resp.status,parsedBody,resp.headers)
+ }
  const obj=await resp.json().catch(()=>{throw new Fault("partial")})
  if(obj?.error||obj?.errors?.length||obj?.success===false||obj?.choices?.[0]?.error){
  const err=obj.error??obj.errors?.[0]??obj.choices?.[0]?.error

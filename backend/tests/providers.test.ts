@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {keys,registry,settings,type Route} from "../src/config/index.js"
+import {inspectRegistry,keys,registry,settings,type Route} from "../src/config/index.js"
 import {createAdapter,Fault,normalize,type Job} from "../src/ai/providers.js"
 import {Router,Unavailable,type Health} from "../src/ai/router.js"
 import {MemoryHealth} from "../src/ai/health.js"
@@ -146,4 +146,31 @@ test("MemoryHealth enforces single recovery probe, aborted probe retention, exha
  await h.report({k:"sibling",g:"g",ticket:"t4",result:{scope:"g",reason:"exhausted",until:null,ms:2,failovers:0}})
  assert.equal(await reserve("sibling","g","t5"),"skip")
  assert.equal(await reserve("other","independent","t6"),"limit")
+})
+test("case-insensitive allowlist, redacted inspectRegistry issues, JSON 402 body parsing and 400 config failover",async()=>{
+ const mixed=registry({...env,AI_ALLOWED_PROVIDERS:"Gemini,Groq",AI_PROVIDER_ORDER:"GROQ,GEMINI"})
+ assert.deepEqual(mixed.map(r=>r.provider),["groq","gemini","gemini"])
+ const empty=inspectRegistry({...env,AI_ALLOWED_PROVIDERS:""},()=>{})
+ assert.equal(empty.routes.length,0)
+ assert.ok(empty.issues.some(x=>x.includes("AI_ALLOWED_PROVIDERS is empty")))
+ const unknown=inspectRegistry({...env,AI_ALLOWED_PROVIDERS:"bogus"},()=>{})
+ assert.ok(unknown.issues.some(x=>x.includes("bogus")))
+ // HTTP 402 with JSON string body preserves error.metadata.limit_source in real fetch responses.
+ const orInFlight=createAdapter(async()=>new Response(JSON.stringify({error:{code:402,message:"limit",metadata:{limit_source:"openrouter_in_flight_budget"}}}),{status:402,headers:{"content-type":"application/json"}}))
+ await assert.rejects(orInFlight(pool[2],job,fresh(),0),{reason:"temporary",status:402})
+ // HTTP 400 unsupported schema/model errors return config so failover continues to healthy providers.
+ for(const message of ["json_schema is not supported","model_decommissioned","Invalid value for 'temperature'","No endpoints found matching your data policy"]){
+  assert.equal(normalize(400,{error:{message}}).reason,"config")
+ }
+ assert.equal(normalize(400,{error:{message:"content_policy violation"}}).reason,"stop")
+ // Unavailable includes redacted fault tags without exposing keys.
+ let err:Unavailable|undefined
+ const failRouter=new Router(storage(),[pool[0],pool[2]],budget,async r=>{throw new Fault(r.provider==="gemini"?"exhausted":"config",undefined,r.provider==="gemini"?429:404)})
+ try{await failRouter.turn("u",fresh())(job)}catch(e){err=e as Unavailable}
+ assert.ok(err instanceof Unavailable)
+ assert.equal(err.reason,"all_routes_unavailable")
+ assert.equal(err.attempts,2)
+ assert.deepEqual(err.details,["gemini:exhausted:429","openrouter:config:404"])
+ assert.equal(err.details.join(" ").includes("gem1"),false)
+ assert.equal(err.details.join(" ").includes("open1"),false)
 })

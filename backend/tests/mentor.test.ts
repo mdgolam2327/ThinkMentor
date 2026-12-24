@@ -148,4 +148,14 @@ test("unlimited hints, explain-only preservation, edge_cases, reviewer failure a
  assert.equal(ntAns.subject,"Mathematics")
  assert.ok(!ntAns.reply.includes("check algebra"))
  await assert.rejects(answerMentor({problem:"Two sum",track:"technical",subject:"Python",language:"en",action:"solution",message:"",history:[],hintsGiven:4,confirmed:true},async()=>{throw new Fault("stop")}),{reason:"stop"})
+ // Fenced JSON output from non-strict providers unwraps cleanly while still stripping internal_scratchpad.
+ let f=0
+ const fencedHint=await hintMentor(nonTechBase,async()=>f++===0?`\`\`\`json\n${nonTechDraft}\n\`\`\``:accept)
+ assert.equal(fencedHint.kind,"approved")
+ assert.equal(fencedHint.reply,nonTechQuestion)
+ assert.equal("internal_scratchpad" in fencedHint,false)
+ const fencedAns=await answerMentor({problem:"2x+3=7",track:"non_technical",subject:"Mathematics",language:"en",action:"solution",message:"",history:[],hintsGiven:1,confirmed:true},async()=>'```json\n{"internal_scratchpad":"secret","answer":"Step 1: subtract 3, divide by 2, x = 2."}\n```')
+ assert.ok(fencedAns.reply.includes("x = 2"))
+ assert.ok(!fencedAns.reply.includes("secret"))
+ assert.equal("internal_scratchpad" in fencedAns,false)
 })

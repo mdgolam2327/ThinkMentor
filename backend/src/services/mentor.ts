@@ -48,7 +48,12 @@ const verdict=z.strictObject({
  cumulativeSafe:z.literal(true),
  relevant:z.literal(true),
 })
-const parse=(s:string)=>{try{return JSON.parse(s)}catch{return null}}
+const parse=(s:string)=>{
+ const cleaned=s.trim()
+ const fenced=cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+ const target=fenced?fenced[1].trim():cleaned
+ try{return JSON.parse(target)}catch{return null}
+}
 function schema(fields:string[],types:Record<string,string>){
  const properties=Object.fromEntries(fields.map(k=>[k,{type:types[k]??"string"}]))
  return {type:"object",additionalProperties:false,properties,required:fields}
