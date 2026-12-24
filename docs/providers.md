@@ -65,7 +65,7 @@ Keys are never tried against a different provider, and Cloudflare tokens are nev
 
 ## Failure Classification & Failover Rules
 
-All health and probe state is stored in backend-only PostgreSQL tables (`public.provider_state` and `public.ai_usage`) with atomic locking and a single recovery probe after cooldown.
+All health and probe state is stored in backend in-memory `MemoryHealth` (`backend/src/ai/health.ts`) with a single recovery probe after cooldown and UTC daily budget ceilings (no database required; state resets on backend restart).
 
 | Failure | Scope & Behavior |
 | --- | --- |
@@ -83,13 +83,7 @@ All health and probe state is stored in backend-only PostgreSQL tables (`public.
 1. **Add**: append the new key to the provider env var (CSV or JSON array), add an `AI_ROUTE_CONFIG` slot entry if it belongs to a separate billing project/Cloudflare account, restart the backend.
 2. **Disable**: remove the key from the env var (or remove the provider from `AI_ALLOWED_PROVIDERS`) and restart the backend.
 3. **Replace**: swap the old key with the new key in the env var and restart. Because `k = sha256(provider + ":" + key)`, the new key starts clean.
-4. **Reactivate an exhausted quota group** (only after actually replenishing credits or confirming quota reset): run a narrow SQL update as project admin in Supabase SQL Editor:
-   ```sql
-   update public.provider_state
-   set reason = null, retry_at = null, probe = null, probe_until = null, updated_at = now()
-   where reason = 'exhausted';
-   ```
-   (Or filter by the specific hashed group prefix shown in the redacted backend warning log.)
+4. **Reactivate an exhausted quota group** (only after actually replenishing credits or confirming quota reset): restart the backend process so `MemoryHealth` clears the in-memory circuit breaker state.
 
 ## Optional Authorized Live Smoke Test
 

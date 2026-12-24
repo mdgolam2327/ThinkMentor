@@ -1,7 +1,7 @@
 import {GoogleGenAI} from "@google/genai"
 import {z} from "zod"
 import type {Route} from "../config/index.js"
-export type Job={system:string,input:string,schema:Record<string,unknown>,language:string}
+export type Job={system:string,input:string,schema:Record<string,unknown>,language:string,maxTokens?:number,temperature?:number}
 export type Output={text:string,tokens:number}
 export type Adapter=(route:Route,job:Job,signal:AbortSignal,price:number)=>Promise<Output>
 export class Fault extends Error{
@@ -55,7 +55,7 @@ export function createAdapter(transport:typeof fetch=fetch):Adapter{
  const client=(ai as unknown as {apiClient:{apiCall:typeof call}}).apiClient
  if(typeof client?.apiCall!=="function")throw new Fault("config")
  client.apiCall=(url,init)=>{if(new URL(url).origin!==google)throw new Fault("config");return call(url,init)}
- const result=await ai.models.generateContent({model:r.model,contents:job.input,config:{systemInstruction:job.system,responseMimeType:"application/json",responseJsonSchema:job.schema,maxOutputTokens:1024,abortSignal:signal}})
+ const result=await ai.models.generateContent({model:r.model,contents:job.input,config:{systemInstruction:job.system,responseMimeType:"application/json",responseJsonSchema:job.schema,maxOutputTokens:job.maxTokens??1024,temperature:job.temperature??0.2,abortSignal:signal}})
  const candidate=result.candidates?.[0]
  if(result.promptFeedback?.blockReason||candidate?.safetyRatings?.some(x=>x.blocked)||/SAFETY|PROHIBITED|BLOCK|RECITATION|SPII/.test(candidate?.finishReason??""))throw new Fault("stop")
  if(candidate?.finishReason!=="STOP")throw new Fault("partial")
@@ -64,8 +64,10 @@ export function createAdapter(transport:typeof fetch=fetch):Adapter{
  return {text:parts.filter(x=>!x.thought).map(x=>x.text??"").join(""),tokens:usage.parse(result.usageMetadata?.totalTokenCount)}
  }
  const urls={openrouter:"https://openrouter.ai/api/v1/chat/completions",cloudflare:"https://api.cloudflare.com/client/v4/accounts/"+r.account+"/ai/v1/chat/completions",nvidia_nim:"https://integrate.api.nvidia.com/v1/chat/completions",groq:"https://api.groq.com/openai/v1/chat/completions"}
+ const cap=job.maxTokens??1024
  const body={model:r.model,messages:[{role:"system",content:job.system},{role:"user",content:job.input}],
- ...(r.provider==="groq"?{max_completion_tokens:1024}:{max_tokens:1024}),
+ temperature:job.temperature??0.2,
+ ...(r.provider==="groq"?{max_completion_tokens:cap}:{max_tokens:cap}),
  ...(r.strict?{response_format:{type:"json_schema",json_schema:{name:"guidance",strict:true,schema:job.schema}}}:{}),
  ...(r.provider==="openrouter"?{provider:{data_collection:"deny",zdr:true,allow_fallbacks:false,require_parameters:true,max_price:{prompt:price,completion:price}}}:{})}
  const resp=await call(urls[r.provider],{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+r.key},body:JSON.stringify(body)})

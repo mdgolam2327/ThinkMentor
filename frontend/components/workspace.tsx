@@ -1,128 +1,267 @@
 import dynamic from "next/dynamic"
-import {useState,useEffect,useRef,useCallback} from "react"
-import {useQuery,useQueryClient} from "@tanstack/react-query"
-import {PanelsTopLeft,ThumbsUp,Flag,Check,Send,Lightbulb,Square} from "lucide-react"
-import {api,stream,type Me,type Conversation,type Message,type Turn} from "@/lib/api"
+import {useCallback,useEffect,useRef,useState} from "react"
+import {BookOpen,CheckCircle2,Code2,FlaskConical,Lightbulb,Send,Sparkles,Square,Trash2} from "lucide-react"
+import {requestAnswer,requestHint,type CatalogItem,type HintAction} from "@/lib/api"
+import {strings} from "@/lib/i18n"
+import {
+ SUBJECTS_BY_TRACK,
+ clearLocalStudyData,
+ loadAnswerMessages,
+ loadCode,
+ loadHintMessages,
+ loadHintsGiven,
+ loadNotes,
+ loadPinnedProblem,
+ saveAnswerMessages,
+ saveCode,
+ saveHintMessages,
+ saveHintsGiven,
+ saveNotes,
+ savePinnedProblem,
+ type ChatMessage,
+ type Difficulty,
+ type Language,
+ type PinnedProblem,
+ type Track,
+} from "@/lib/storage"
+import {AnswerConfirmModal} from "./answer-confirm-modal"
+import {MessageText} from "./message-text"
 import {Button} from "./ui/button"
-import {HistoryList} from "./study"
-import {Loading,Notice} from "./app"
+import {Input} from "./ui/input"
 const Editor=dynamic(()=>import("./editor"),{ssr:false})
-const actions={explain:"Explain",simplify:"Simplify",next:"Next Hint",review:"Review My Logic",mistake:"Find My Mistake",constraints:"Explain Constraints",followup:"Follow-up"}
-const actionLabel=(s:string)=>actions[s as keyof typeof actions]??s
-export function Workspace({id,me}:{id:string,me:Me}){
- const {data,error,refetch}=useQuery({queryKey:["conversation",id],queryFn:()=>api<Conversation>("conversations/"+id)})
- return error?<Notice error={error} retry={refetch}/>:data?<Desk c={data} me={me}/>:<Loading/>
-}
-type Work={notes:string,code:string,draft:string}
-function useWork(c:Conversation){
- const [work,change]=useState<Work>({notes:c.notes,code:c.code,draft:c.draft}),[status,show]=useState("")
- const current=useRef(work),saved=useRef(work),queue=useRef(Promise.resolve())
- const save=useCallback(()=>{
- const snapshot=current.current
- queue.current=queue.current.then(async()=>{
- if(snapshot===saved.current)return
- if(snapshot.code.length>12000){show("Code exceeds 12,000 characters. Shorten to save.");return}
- show("Saving…")
- try{await api("conversations/"+c.id,"PATCH",snapshot);saved.current=snapshot;show("Saved")}catch{show("Not saved. Retry")}
- })
- },[c.id])
- useEffect(()=>{current.current=work;const timer=setTimeout(save,500);return ()=>clearTimeout(timer)},[save,work])
+type Mode="hint"|"answer"
+const newMsg=(role:"user"|"assistant",content:string,kind?:string):ChatMessage=>({
+ id:typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():String(Date.now())+"-"+Math.random().toString(36).slice(2),
+ role,content,kind,createdAt:new Date().toISOString(),
+})
+const blankProblem:PinnedProblem={title:"",problem:"",difficulty:"Unknown"}
+export function Workspace({
+ language,track,subject,onTrackChange,onSubjectChange,catalog,aiEnabled,offline,onResetReady,
+}:{
+ language:Language
+ track:Track
+ subject:string
+ onTrackChange:(t:Track)=>void
+ onSubjectChange:(s:string)=>void
+ catalog:Record<string,CatalogItem>
+ aiEnabled:boolean|null
+ offline:boolean
+ onResetReady:(fn:()=>void)=>void
+}){
+ const t=strings[language]
+ const [hydrated,setHydrated]=useState(false)
+ const [pinned,setPinned]=useState<PinnedProblem>(blankProblem)
+ const [notes,setNotes]=useState("")
+ const [code,setCode]=useState("")
+ const [hintsGiven,setHintsGiven]=useState(0)
+ const [hintMessages,setHintMessages]=useState<ChatMessage[]>([])
+ const [answerMessages,setAnswerMessages]=useState<ChatMessage[]>([])
+ const [mode,setMode]=useState<Mode>("hint")
+ const [answerConfirmed,setAnswerConfirmed]=useState(false)
+ const [showAnswerModal,setShowAnswerModal]=useState(false)
+ const [tab,setTab]=useState<"Problem"|"Code"|"Mentor">("Problem")
+ const [showEditor,setShowEditor]=useState(false)
+ const [draft,setDraft]=useState("")
+ const [busy,setBusy]=useState(false)
+ const [error,setError]=useState("")
+ const ctrlRef=useRef<AbortController|null>(null)
+ const endRef=useRef<HTMLDivElement>(null)
  useEffect(()=>{
- const warn=(e:BeforeUnloadEvent)=>{if(current.current!==saved.current)e.preventDefault()}
- window.addEventListener("beforeunload",warn)
- return ()=>{window.removeEventListener("beforeunload",warn);save()}
- },[save])
- return {work,change,status,save}
-}
-function Desk({c,me}:{c:Conversation,me:Me}){
- const [sidebar,toggle]=useState(true),[tab,setTab]=useState("Problem"),[editor,edit]=useState(false)
- const [solved,setSolved]=useState(false),[error,fail]=useState(""),[status,show]=useState(""),[partial,display]=useState(""),[input,setInput]=useState(""),[busy,pending]=useState(false)
- const [retry,setRetry]=useState<Turn>(),[older,expand]=useState(0)
- const controller=useRef<AbortController|null>(null),active=useRef(""),auto=useRef(false),end=useRef<HTMLDivElement>(null)
- const {work,change,status:saveStatus,save}=useWork(c)
- const qc=useQueryClient(),path="conversations/"+c.id
- const list=useQuery({queryKey:["messages",c.id,older],queryFn:async()=>{
- const pages:Message[]=[]
- for(let i=0;i<=older;i++)pages.push(...await api<Message[]>(path+"/messages?page="+i))
- return pages.reverse()
- }})
- const refresh=useCallback(async()=>{await Promise.all(["messages","conversation","stats","list"].map(key=>qc.invalidateQueries({queryKey:[key]})))},[qc])
- const send=useCallback(async(id:string,item?:Turn)=>{
- if(controller.current)return
- const ctrl=new AbortController();controller.current=ctrl;active.current=id
- fail("");show("Connecting…");display("");setInput(item?.retry?"":item?.content||"");pending(true);setRetry(undefined);setTab("Mentor")
- try{
- await stream({conversation:c.id,request:id},item,ctrl.signal,(type,text)=>{
- if(type==="status")show(text)
- else{show("");display(v=>type==="done"?text:v+text)}
- })
- }catch(e){
- if(!ctrl.signal.aborted){fail((e as Error).message);setRetry(item)}
- }finally{
- await refresh()
- if(controller.current===ctrl){controller.current=null;pending(false);display("");show("");setInput("")}
+  setPinned(loadPinnedProblem()??blankProblem)
+  setNotes(loadNotes())
+  setCode(loadCode())
+  setHintsGiven(loadHintsGiven())
+  setHintMessages(loadHintMessages())
+  setAnswerMessages(loadAnswerMessages())
+  setHydrated(true)
+ },[])
+ useEffect(()=>{if(hydrated)savePinnedProblem(pinned)},[hydrated,pinned])
+ useEffect(()=>{if(hydrated)saveNotes(notes)},[hydrated,notes])
+ useEffect(()=>{if(hydrated)saveCode(code)},[hydrated,code])
+ useEffect(()=>{if(hydrated)saveHintsGiven(hintsGiven)},[hydrated,hintsGiven])
+ useEffect(()=>{if(hydrated)saveHintMessages(hintMessages)},[hydrated,hintMessages])
+ useEffect(()=>{if(hydrated)saveAnswerMessages(answerMessages)},[hydrated,answerMessages])
+ useEffect(()=>{endRef.current?.scrollIntoView({block:"nearest"})},[hintMessages,answerMessages,mode,busy])
+ useEffect(()=>{if(track==="non_technical"&&showEditor){setShowEditor(false);if(tab==="Code")setTab("Problem")}},[track,showEditor,tab])
+ const resetAll=useCallback(()=>{
+  if(typeof window!=="undefined"&&!window.confirm(t.resetConfirm))return
+  ctrlRef.current?.abort()
+  ctrlRef.current=null
+  clearLocalStudyData()
+  setPinned(blankProblem)
+  setNotes("")
+  setCode("")
+  setHintsGiven(0)
+  setHintMessages([])
+  setAnswerMessages([])
+  setDraft("")
+  setError("")
+  setBusy(false)
+  setAnswerConfirmed(false)
+  setMode("hint")
+ },[t.resetConfirm])
+ useEffect(()=>{onResetReady(resetAll)},[onResetReady,resetAll])
+ function switchMode(next:Mode){
+  setError("")
+  if(next==="answer"&&!answerConfirmed){setShowAnswerModal(true);return}
+  setMode(next)
  }
- },[c.id,refresh])
- useEffect(()=>{
- if(!auto.current&&c.last?.state==="running"){auto.current=true;void send(c.last.client_id)}
- },[c.last,send])
- useEffect(()=>{end.current?.scrollIntoView({block:"nearest"})},[partial,input,list.data])
- async function perform(fn:()=>Promise<unknown>){
- fail("")
- try{await fn();await refresh()}catch(e){fail((e as Error).message)}
+ function confirmAnswerMode(){
+  setAnswerConfirmed(true)
+  setShowAnswerModal(false)
+  setMode("answer")
  }
- function ask(action:string){
- if(controller.current)return
- const include=action==="mistake"||action==="review"
- const content=[work.draft.trim(),include?work.code.trim():""].filter(Boolean).join("\n\n")
- if((include||action==="followup")&&!content){fail("Write an idea or question first. For a review, you can also use your code draft.");return}
- if(content.length>16500){fail("Please shorten your draft.");return}
- const request=crypto.randomUUID()
- change({...work,draft:""})
- void send(request,{conversation:c.id,request,content,action})
+ function selectStarter(item:CatalogItem){
+  setError("")
+  if(item.track!==track)onTrackChange(item.track)
+  onSubjectChange(item.subject)
+  setPinned({title:item.title,problem:item.problem,difficulty:item.difficulty})
  }
- const last=list.data?.at(-1)
- const failed=c.last&&["cancelled","failed"].includes(c.last.state)&&last?.role==="user"?{request:c.last.client_id,action:c.last.action,content:last.content,conversation:c.id}:retry
- const p=c.learning_progress
- return <main className={"desk "+(sidebar?"withSide":"")}>
- {sidebar&&<aside><h3>History</h3><HistoryList current={c.id}/></aside>}
- <div className="study">
- <div className="row between studyTitle">
- <div className="row min-w-0"><Button className="icon sideToggle" variant="outline" aria-label="Toggle history sidebar" aria-expanded={sidebar} onClick={()=>toggle(!sidebar)}><PanelsTopLeft/></Button><h2 className="truncate">{c.title}</h2></div>
- <Button variant={c.status==="solved"?"primary":"outline"} disabled={solved} onClick={()=>{setSolved(true);void perform(()=>api(path+"/solved","PUT",{solved:c.status!=="solved"})).finally(()=>setSolved(false))}}><Check/>{c.status==="solved"?"Solved":"Mark as Solved"}</Button>
- </div>
- <div className="tabs row">{["Problem","Code","Mentor"].map(x=><Button key={x} aria-pressed={tab===x} variant={tab===x?"primary":"outline"} onClick={()=>{setTab(x);if(x==="Code")edit(true)}}>{x}</Button>)}</div>
- {error&&<p className="error" role="alert">{error}</p>}
- <div className="columns" data-tab={tab}>
- <section className="card task stack">
- <div className="row between desktop"><div className="row">{["Problem","Code"].map((x,i)=><Button key={x} variant={editor===!!i?"primary":"ghost"} onClick={()=>edit(!!i)}>{x}</Button>)}</div></div>
- <div className={editor?"statement desktopHidden":"statement"}>
- <span className="tag">{c.difficulty}</span>
- <h3>Problem statement</h3><p className="text">{c.problem}</p>
- <label>Private notes<textarea value={work.notes} maxLength={12000} rows={7} onChange={e=>change({...work,notes:e.target.value})} placeholder="Write down an assumption or a question…"/></label></div>
- <div className={editor?"codePane":"codePane desktopHidden"}>
- {(editor||tab==="Code")&&<Editor value={work.code} language={me.preferences.programming} onChange={code=>change(w=>({...w,code}))}/>}
- <p className="small">{me.preferences.programming} · Code is never run. Review My Logic and Find My Mistake include this draft.</p></div>
- <button className="small text-left" onClick={save}>{saveStatus||"Notes and drafts save privately."}</button>
- </section>
- <section className="card chat">
- <div className="row between"><h3 className="row"><Lightbulb/> Mentor</h3><span className="tag">{c.mode==="strict"?"Strict · Curated":"Generated · Reviewed"}</span></div>
- <p className="small">{p.attempts} attempts · {p.hints} hints · Stage {c.stage}/4</p>
- <div className="messages" aria-live="polite">
- {list.error?<Notice error={list.error} retry={list.refetch}/>:!list.data?<Loading/>:!list.data.length&&!busy?<div className="empty"><Lightbulb/><h3>Where are you stuck?</h3><p>{c.mode==="strict"?"Ask for an approved practice question. Strict mode won’t read or debug your code.":"Ask about a term, explain your reasoning, or start with the constraints."}</p></div>:null}
- {!!list.data?.length&&list.data.length===(older+1)*100&&<Button variant="outline" onClick={()=>expand(older+1)}>Load earlier</Button>}
- {list.data?.map(m=><div key={m.id} className={"bubble "+m.role}>
- <strong className="small">{m.role==="user"?actionLabel(m.kind):m.kind==="guiding"?"Guiding question":m.kind==="curated"?"Practice question":"Mentor"}</strong>
- {(m.role==="assistant"||m.kind!==m.content)&&<div className="text">{m.content}</div>}
- {m.role==="assistant"&&<div className="row flex-wrap">{["Helpful","Revealed Too Much"].map((name,i)=><Button key={name} variant={m.feedback?.[0]?.helpful===!i?"primary":"ghost"} className="tiny" onClick={()=>perform(()=>api("feedback","PUT",{message_id:m.id,helpful:!i,revealed:!!i}))}>{i?<Flag/>:<ThumbsUp/>}{name}</Button>)}</div>}</div>)}
- {input&&<div className="bubble user text">{input}</div>}
- {status&&<p role="status">{status}</p>}{partial&&<div className="bubble assistant text">{partial}</div>}
- {!busy&&failed&&<Button variant="outline" onClick={()=>send(failed.request,{...failed,retry:true})}>Retry last turn</Button>}
- <div ref={end}/></div>
- <div className="actions row flex-wrap">{Object.entries(actions).slice(0,-1).map(([key,label])=><Button key={key} className="compact" variant={key==="next"?"primary":"outline"} disabled={busy} onClick={()=>ask(key)}>{label}</Button>)}</div>
- <form className="row compose" onSubmit={e=>{e.preventDefault();ask("followup")}}>
- <textarea aria-label="Follow-up" rows={2} placeholder="Share your thinking…" maxLength={4000} value={work.draft} onChange={e=>change({...work,draft:e.target.value})} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();ask("followup")}}}/>
- {busy?<Button aria-label="Cancel turn" onClick={()=>perform(async()=>{const ctrl=controller.current;const rid=active.current;try{await api("mentor/cancel","POST",{conversation:c.id,request:rid})}finally{ctrl?.abort()}})}><Square/></Button>:<Button type="submit" aria-label="Send follow-up"><Send/></Button>}
- </form>
- </section></div></div></main>
+ async function sendHint(action:HintAction){
+  if(ctrlRef.current)return
+  setError("")
+  const prob=pinned.problem.trim()
+  if(!prob){setError(t.problemMissing);setTab("Problem");return}
+  const includeWork=action==="check_approach"
+  const extra=track==="technical"?code.trim():notes.trim()
+  const message=[draft.trim(),includeWork?extra:""].filter(Boolean).join("\n\n")
+  if(includeWork&&!message){setError(t.needAttempt(track));return}
+  if(action==="followup"&&!message){setError(t.needFollowup);return}
+  const label=message||action
+  const userMsg=newMsg("user",label,action)
+  const history=hintMessages.slice(-20).map(m=>({role:m.role,content:m.content}))
+  setHintMessages(prev=>[...prev,userMsg])
+  setDraft("")
+  setTab("Mentor")
+  const ctrl=new AbortController()
+  ctrlRef.current=ctrl
+  setBusy(true)
+  try{
+   const res=await requestHint({problem:prob,track,subject,language,action,message,history,hintsGiven},ctrl.signal)
+   setHintsGiven(res.hintsGiven)
+   setHintMessages(prev=>[...prev,newMsg("assistant",res.reply,res.kind)])
+  }catch(e){
+   if(!ctrl.signal.aborted){
+    setError((e as Error).message)
+    setDraft(draft)
+   }
+  }finally{
+   if(ctrlRef.current===ctrl){ctrlRef.current=null;setBusy(false)}
+  }
+ }
+ async function sendAnswer(action:"solution"|"explain_solution"|"followup"){
+  if(ctrlRef.current)return
+  setError("")
+  if(!answerConfirmed){setShowAnswerModal(true);return}
+  const prob=pinned.problem.trim()
+  if(!prob){setError(t.problemMissing);setTab("Problem");return}
+  const message=draft.trim()
+  if(action==="followup"&&!message){setError(t.needFollowup);return}
+  const userMsg=newMsg("user",message||action,action)
+  const history=answerMessages.slice(-16).map(m=>({role:m.role,content:m.content}))
+  setAnswerMessages(prev=>[...prev,userMsg])
+  setDraft("")
+  setTab("Mentor")
+  const ctrl=new AbortController()
+  ctrlRef.current=ctrl
+  setBusy(true)
+  try{
+   const res=await requestAnswer({problem:prob,track,subject,language,action,message,history,hintsGiven,confirmed:true},ctrl.signal)
+   setAnswerMessages(prev=>[...prev,newMsg("assistant",res.reply,"answer")])
+  }catch(e){
+   if(!ctrl.signal.aborted){
+    setError((e as Error).message)
+    setDraft(draft)
+   }
+  }finally{
+   if(ctrlRef.current===ctrl){ctrlRef.current=null;setBusy(false)}
+  }
+ }
+ const activeMessages=mode==="hint"?hintMessages:answerMessages
+ const trackStarters=Object.entries(catalog).filter(([,item])=>item.track===track)
+ const subjects=SUBJECTS_BY_TRACK[track]
+ return <main className="study wrap">
+  {offline&&<p className="error" role="status">{t.offlineBanner}</p>}
+  {!offline&&aiEnabled===false&&<p className="banner" role="status">{t.aiDisabled}</p>}
+  <div className="tabs row">
+   <Button aria-pressed={tab==="Problem"} variant={tab==="Problem"?"primary":"outline"} onClick={()=>setTab("Problem")}>Problem</Button>
+   {track==="technical"&&<Button aria-pressed={tab==="Code"} variant={tab==="Code"?"primary":"outline"} onClick={()=>{setTab("Code");setShowEditor(true)}}>Code</Button>}
+   <Button aria-pressed={tab==="Mentor"} variant={tab==="Mentor"?"primary":"outline"} onClick={()=>setTab("Mentor")}>Mentor</Button>
+  </div>
+  <div className="columns" data-tab={tab}>
+   <section className="card task stack">
+    <div className="row between flex-wrap">
+     <div className="row trackSwitch" role="group" aria-label="Study track">
+      <Button variant={track==="technical"?"primary":"outline"} className="compact" aria-pressed={track==="technical"} onClick={()=>onTrackChange("technical")}><Code2 size={15}/>{t.trackTechnical}</Button>
+      <Button variant={track==="non_technical"?"primary":"outline"} className="compact" aria-pressed={track==="non_technical"} onClick={()=>onTrackChange("non_technical")}><FlaskConical size={15}/>{t.trackNonTechnical}</Button>
+     </div>
+     <span className="tag"><CheckCircle2 size={14}/>{t.localOnlyBadge}</span>
+    </div>
+    {track==="technical"&&<div className="row desktop">
+     <Button variant={!showEditor?"primary":"ghost"} className="compact" onClick={()=>setShowEditor(false)}>Problem</Button>
+     <Button variant={showEditor?"primary":"ghost"} className="compact" onClick={()=>setShowEditor(true)}>Code</Button>
+    </div>}
+    <div className={showEditor?"statement desktopHidden":"statement"}>
+     {trackStarters.length>0&&<div className="row flex-wrap">
+      {trackStarters.map(([key,item])=><Button key={key} variant="outline" className="compact" onClick={()=>selectStarter(item)}><BookOpen size={14}/>{item.title}</Button>)}
+     </div>}
+     <div className="grid sm:grid-cols-2 gap-3">
+      <label>{t.subjectLabel(track)}<select aria-label={t.subjectLabel(track)} value={subjects.includes(subject)?subject:subjects[0]} onChange={e=>onSubjectChange(e.target.value)}>
+       {subjects.map(s=><option key={s} value={s}>{s}</option>)}
+      </select></label>
+      <label>Difficulty<select value={pinned.difficulty} onChange={e=>setPinned({...pinned,difficulty:e.target.value as Difficulty})}>
+       {(["Unknown","Easy","Medium","Hard"] as const).map(d=><option key={d} value={d}>{d}</option>)}
+      </select></label>
+     </div>
+     <label>Title<Input maxLength={80} value={pinned.title} onChange={e=>setPinned({...pinned,title:e.target.value})} placeholder={t.titlePlaceholder(track)}/></label>
+     <label>{t.problemLabel(track)}<textarea rows={7} maxLength={6000} value={pinned.problem} onChange={e=>setPinned({...pinned,problem:e.target.value})} placeholder={t.problemPlaceholder(track)}/></label>
+     <label>{track==="technical"?"Local notes":"Working steps / scratchpad"}<textarea rows={5} maxLength={12000} value={notes} onChange={e=>setNotes(e.target.value)} placeholder={track==="technical"?"Write assumptions or observations (saved locally)…":"Write your equations, units, or working steps (saved locally)…"}/></label>
+    </div>
+    {track==="technical"&&<div className={showEditor?"codePane":"codePane desktopHidden"}>
+     {(showEditor||tab==="Code")&&<Editor value={code} language={subject==="Auto"?"Python":subject} onChange={setCode}/>}
+     <p className="small">{subject} · Code is never executed. Stored locally in this browser only.</p>
+    </div>}
+   </section>
+   <section className="card chat">
+    <div className="row between flex-wrap">
+     <div className="row modeSwitch" role="tablist" aria-label="Mentor mode">
+      <Button role="tab" aria-selected={mode==="hint"} variant={mode==="hint"?"primary":"outline"} className="compact" onClick={()=>switchMode("hint")}><Lightbulb size={15}/>{t.hintMode}</Button>
+      <Button role="tab" aria-selected={mode==="answer"} variant={mode==="answer"?"primary":"outline"} className="compact" onClick={()=>switchMode("answer")}><Sparkles size={15}/>{t.answerMode}</Button>
+     </div>
+     <Button variant="ghost" className="compact" onClick={resetAll} aria-label={t.resetButton}><Trash2 size={15}/>{t.resetButton}</Button>
+    </div>
+    <p className="small">{mode==="hint"?t.hintsGiven(hintsGiven):`${t.answerMode} · ${subject}`}</p>
+    {error&&<p className="error" role="alert">{error}</p>}
+    <div className="messages" aria-live="polite">
+     {!activeMessages.length&&!busy&&<div className="empty">
+      {mode==="hint"?<Lightbulb size={28}/>:<Sparkles size={28}/>}
+      <h3>{mode==="hint"?t.hintMode:t.answerMode}</h3>
+      <p>{mode==="hint"?t.emptyHint(track):t.emptyAnswer(track)}</p>
+     </div>}
+     {activeMessages.map(m=><div key={m.id} className={"bubble "+m.role}>
+      <strong className="small">{m.role==="user"?(m.kind??"You"):m.kind==="redirect"?"Redirected":m.kind==="guiding"?"Guiding question":m.kind==="answer"?"Solution":"Hint"}</strong>
+      <MessageText content={m.content}/>
+      {m.kind==="redirect"&&<div className="redirectRow"><Button variant="outline" className="compact" onClick={()=>switchMode("answer")}><Sparkles size={14}/>{t.openAnswerCta}</Button></div>}
+     </div>)}
+     {busy&&<p className="small" role="status">Thinking…</p>}
+     <div ref={endRef}/>
+    </div>
+    {mode==="hint"?<div className="actions row flex-wrap">
+     <Button className="compact" variant="outline" disabled={busy} onClick={()=>void sendHint("explain")}>{t.explainOnly}</Button>
+     <Button className="compact" variant="primary" disabled={busy} onClick={()=>void sendHint("hint")}>{t.nextHint}</Button>
+     <Button className="compact" variant="outline" disabled={busy} onClick={()=>void sendHint("check_approach")}>{t.checkApproach}</Button>
+     <Button className="compact" variant="outline" disabled={busy} onClick={()=>void sendHint("edge_cases")}>{t.edgeCases(track)}</Button>
+     <Button className="compact" variant="outline" disabled={busy} onClick={()=>void sendHint("simplify")}>{t.simplify}</Button>
+    </div>:<div className="actions row flex-wrap">
+     <Button className="compact" variant="primary" disabled={busy} onClick={()=>void sendAnswer("solution")}>{t.showSolution}</Button>
+     <Button className="compact" variant="outline" disabled={busy} onClick={()=>void sendAnswer("explain_solution")}>{t.explainSolution}</Button>
+    </div>}
+    <form className="row compose" onSubmit={e=>{e.preventDefault();if(mode==="hint")void sendHint("followup");else void sendAnswer("followup")}}>
+     <textarea aria-label="Follow-up" rows={2} maxLength={4000} value={draft} placeholder={mode==="hint"?t.placeholderHint(track):t.placeholderAnswer} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();if(mode==="hint")void sendHint("followup");else void sendAnswer("followup")}}}/>
+     {busy?<Button aria-label="Cancel request" onClick={()=>ctrlRef.current?.abort()}><Square size={16}/></Button>:<Button type="submit" aria-label="Send message"><Send size={16}/></Button>}
+    </form>
+   </section>
+  </div>
+  <AnswerConfirmModal open={showAnswerModal} track={track} language={language} onCancel={()=>setShowAnswerModal(false)} onConfirm={confirmAnswerMode}/>
+ </main>
 }

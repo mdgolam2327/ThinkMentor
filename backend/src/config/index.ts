@@ -11,9 +11,7 @@ export const config={
  port:z.coerce.number().int().min(1).max(65535).parse(env.PORT||4000),
  trustProxy:(raw=>{if(!raw||raw==="false")return false;if(raw==="true")return true;const n=z.coerce.number().int().min(0).max(10).safeParse(raw);return n.success?n.data:false})(value("TRUST_PROXY")),
  origins:value("ALLOWED_ORIGINS").split(",").map(x=>x.trim()).filter(x=>/^https?:\/\//.test(x)&&URL.canParse(x)&&new URL(x).origin===x),
- url:value("SUPABASE_URL"),pub:value("SUPABASE_PUBLISHABLE_KEY"),secret:value("SUPABASE_SECRET_KEY")
 }
-export const ready=!!(config.pub&&config.secret&&URL.canParse(config.url)&&/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:|$))/.test(config.url))
 const vars={
  gemini:["GEMINI_API_KEY","GEMINI_MODEL"],openrouter:["OPENROUTER_API_KEYS","OPENROUTER_MODEL"],
  cloudflare:["CLOUDFLARE_API_KEYS","CLOUDFLARE_MODEL"],nvidia_nim:["NVIDIA_NIM_API_KEYS","NVIDIA_NIM_MODEL"],groq:["GPT_OSS_API_KEYS","GPT_OSS_MODEL"]
@@ -33,21 +31,21 @@ export function registry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg
  try{slots=z.record(z.string(),z.unknown()).parse(JSON.parse(e.AI_ROUTE_CONFIG||"{}"))}catch{warn("AI_ROUTE_CONFIG invalid JSON. Routing is disabled.");return []}
  const routes:Route[]=[]
  for(const name of order){
- if(!Object.hasOwn(vars,name)){warn("Unknown provider in AI_PROVIDER_ORDER");continue}
- if(!allowed.includes(name))continue
- const provider=name as Provider,[keyName,modelName]=vars[provider]
- const model=e[modelName]?.trim()||(name==="groq"?"openai/gpt-oss-20b":"")
- if(!/^[\w@][\w./:@-]{0,159}$/.test(model)||model.includes("..")){warn(modelName+" missing or invalid");continue}
- let creds:string[]
- try{creds=keys(e[keyName]||"")}catch{warn(keyName+" malformed");continue}
- if(!creds.length)warn(keyName+" missing")
- creds.forEach((key,i)=>{
- const id=name+":"+i,opts=slot.safeParse(slots[id]??{})
- if(!opts.success){warn(id+" invalid route config");return}
- const {group,account=e.CLOUDFLARE_ACCOUNT_ID,languages=["en","bn","hi"],context=32768,strict}=opts.data
- if(name==="cloudflare"&&!/^[\da-f]{32}$/i.test(account||"")){warn(id+" missing or invalid CLOUDFLARE_ACCOUNT_ID");return}
- routes.push({provider,key,model,account:name==="cloudflare"?account:undefined,languages,context,strict:strict??(name==="groq"&&/^openai\/gpt-oss-(20|120)b$/.test(model)),k:digest(name+":"+key),g:digest("quota:"+name+":"+(group||(name==="cloudflare"?account:"shared")))})
- })
+  if(!Object.hasOwn(vars,name)){warn("Unknown provider in AI_PROVIDER_ORDER");continue}
+  if(!allowed.includes(name))continue
+  const provider=name as Provider,[keyName,modelName]=vars[provider]
+  const model=e[modelName]?.trim()||(name==="groq"?"openai/gpt-oss-20b":"")
+  if(!/^[\w@][\w./:@-]{0,159}$/.test(model)||model.includes("..")){warn(modelName+" missing or invalid");continue}
+  let creds:string[]
+  try{creds=keys(e[keyName]||"")}catch{warn(keyName+" malformed");continue}
+  if(!creds.length)warn(keyName+" missing")
+  creds.forEach((key,i)=>{
+   const id=name+":"+i,opts=slot.safeParse(slots[id]??{})
+   if(!opts.success){warn(id+" invalid route config");return}
+   const {group,account=e.CLOUDFLARE_ACCOUNT_ID,languages=["en","bn","hi"],context=32768,strict}=opts.data
+   if(name==="cloudflare"&&!/^[\da-f]{32}$/i.test(account||"")){warn(id+" missing or invalid CLOUDFLARE_ACCOUNT_ID");return}
+   routes.push({provider,key,model,account:name==="cloudflare"?account:undefined,languages,context,strict:strict??(name==="groq"&&/^openai\/gpt-oss-(20|120)b$/.test(model)),k:digest(name+":"+key),g:digest("quota:"+name+":"+(group||(name==="cloudflare"?account:"shared")))})
+  })
  }
  return routes
 }
@@ -57,4 +55,6 @@ export function settings(e:NodeJS.ProcessEnv){
 }
 export const limits=settings(env)
 export const routes=registry(env)
+export const aiEnabled=Boolean(routes.length&&limits.daily>0&&limits.micros>0)
+export const providerNames=aiEnabled?[...new Set(routes.map(r=>r.provider))]:[]
 if(routes.length&&(!limits.daily||!limits.micros))console.warn("AI_DAILY_MICROS and AI_CALL_MICROS must be positive to enable AI")

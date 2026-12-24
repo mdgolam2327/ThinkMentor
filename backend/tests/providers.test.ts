@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import {keys,registry,settings,type Route} from "../src/config/index.js"
 import {createAdapter,Fault,normalize,type Job} from "../src/ai/providers.js"
 import {Router,Unavailable,type Health} from "../src/ai/router.js"
+import {MemoryHealth} from "../src/ai/health.js"
 const env={GEMINI_API_KEY:"gem1,gem2",GEMINI_MODEL:"gemini-fixture",GPT_OSS_API_KEYS:"groq1",OPENROUTER_API_KEYS:"open1",OPENROUTER_MODEL:"model",NVIDIA_NIM_API_KEYS:"nvidia1",NVIDIA_NIM_MODEL:"model",CLOUDFLARE_API_KEYS:"cf-a,cf-b",CLOUDFLARE_MODEL:"model",CLOUDFLARE_ACCOUNT_ID:"a".repeat(32),AI_ROUTE_CONFIG:JSON.stringify({"cloudflare:1":{account:"b".repeat(32)}}),AI_ALLOWED_PROVIDERS:"gemini,openrouter,cloudflare,nvidia_nim,groq",AI_CALL_MICROS:"1",AI_DAILY_MICROS:"100"}
 const pool=registry(env),budget=settings(env),job:Job={system:"Policy",input:"Untrusted sample",language:"bn",schema:{type:"object",properties:{safe:{type:"boolean"}},required:["safe"],additionalProperties:false}}
 const ok={text:'{"safe":true}',tokens:31}
@@ -131,4 +132,18 @@ test("empty env fallbacks, trailing comma order, OpenRouter 402 limit_source, 40
  })
  assert.equal(await splitRouter.turn("u",fresh())(job),ok.text)
  assert.deepEqual(visited,["gem1","gem2"])
+})
+test("MemoryHealth enforces single recovery probe, aborted probe retention, exhaustion skip and shared daily cap",async()=>{
+ const h=new MemoryHealth()
+ const lim={micros:2,daily:6,calls:5,tokens:50,userTokens:200}
+ const reserve=(k:string,g="g",ticket="t1")=>h.reserve({k,g,u:"u",ticket,limits:lim})
+ assert.equal(await reserve("k","g","t1"),"go")
+ await h.report({k:"k",g:"g",ticket:"t1",result:{scope:"g",reason:"temporary",until:new Date(0).toISOString(),ms:2,failovers:0}})
+ assert.deepEqual(await Promise.all([reserve("k","g","t2"),reserve("sibling","g","t3")]),["go","skip"])
+ // Aborting a probe clears only the probe lease and keeps the degraded group state intact.
+ await h.report({k:"k",g:"g",ticket:"t2",result:{aborted:true,ms:1,failovers:0}})
+ assert.equal(await reserve("sibling","g","t4"),"go")
+ await h.report({k:"sibling",g:"g",ticket:"t4",result:{scope:"g",reason:"exhausted",until:null,ms:2,failovers:0}})
+ assert.equal(await reserve("sibling","g","t5"),"skip")
+ assert.equal(await reserve("other","independent","t6"),"limit")
 })
