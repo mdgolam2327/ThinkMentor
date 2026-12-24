@@ -40,6 +40,27 @@ export function keys(raw:string):string[]{
 }
 const slot=z.strictObject({group:z.string().regex(/^[\w-]{1,64}$/).optional(),account:z.string().regex(/^[a-f0-9]{32}$/i).optional(),languages:z.array(z.enum(["en","bn","hi"])).optional(),context:z.number().int().positive().optional(),strict:z.boolean().optional()})
 export type RegistryResult={routes:Route[],issues:string[]}
+const boolFlag=(raw:string|undefined,fallback:boolean)=>{
+ const v=raw?.trim().toLowerCase()
+ if(v==="true"||v==="1")return true
+ if(v==="false"||v==="0")return false
+ return fallback
+}
+export type OpenRouterPolicy={
+ zdr:boolean
+ dataCollection:"deny"|"allow"
+ allowFallbacks:boolean
+ requireParameters:boolean
+}
+export function openRouterPolicy(e:NodeJS.ProcessEnv):OpenRouterPolicy{
+ const dc=e.OPENROUTER_DATA_COLLECTION?.trim().toLowerCase()==="allow"?"allow":"deny"
+ return {
+  zdr:boolFlag(e.OPENROUTER_ZDR,true),
+  dataCollection:dc,
+  allowFallbacks:boolFlag(e.OPENROUTER_ALLOW_FALLBACKS,false),
+  requireParameters:boolFlag(e.OPENROUTER_REQUIRE_PARAMETERS,true),
+ }
+}
 export function inspectRegistry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg)):RegistryResult{
  const issues:string[]=[]
  const note=(msg:string)=>{issues.push(msg);warn(msg)}
@@ -63,18 +84,24 @@ export function inspectRegistry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.w
   const provider=name as Provider,[keyName,modelName]=vars[provider]
   const model=e[modelName]?.trim()||(name==="groq"?"openai/gpt-oss-20b":"")
   if(!/^[\w@][\w./:@-]{0,159}$/.test(model)||model.includes("..")){note(modelName+" missing or invalid");continue}
+  if(name==="cloudflare"&&!/^@(cf|hf)\//.test(model))warn("CLOUDFLARE_MODEL normally starts with @cf/ or @hf/")
   let creds:string[]
   try{creds=keys(e[keyName]||"")}catch{note(keyName+" malformed");continue}
   if(!creds.length){note(keyName+" missing");continue}
+  if(name==="groq"&&creds.some(k=>k.startsWith("sk-")))warn("GPT_OSS_API_KEYS appears to contain an OpenAI-style sk- key; Groq keys normally start with gsk_")
   creds.forEach((key,i)=>{
    const id=name+":"+i,opts=slot.safeParse(slots[id]??{})
    if(!opts.success){note(id+" invalid route config");return}
-   const {group,account=e.CLOUDFLARE_ACCOUNT_ID,languages=["en","bn","hi"],context=32768,strict}=opts.data
+   const {group,account=e.CLOUDFLARE_ACCOUNT_ID?.trim(),languages=["en","bn","hi"],context=32768,strict}=opts.data
    if(name==="cloudflare"&&!/^[\da-f]{32}$/i.test(account||"")){note(id+" missing or invalid CLOUDFLARE_ACCOUNT_ID");return}
    routes.push({provider,key,model,account:name==="cloudflare"?account:undefined,languages,context,strict:strict??(name==="groq"&&/^openai\/gpt-oss-(20|120)b$/.test(model)),k:digest(name+":"+key),g:digest("quota:"+name+":"+(group||(name==="cloudflare"?account:"shared")))})
   })
  }
  if(!routes.length&&!issues.length)issues.push("No provider is present in both AI_PROVIDER_ORDER and AI_ALLOWED_PROVIDERS")
+ const orPol=openRouterPolicy(e),orPrice=z.coerce.number().nonnegative().max(1000).catch(0).parse(e.OPENROUTER_MAX_PRICE)
+ if(routes.some(r=>r.provider==="openrouter")&&orPol.zdr&&orPrice===0){
+  warn("OpenRouter has OPENROUTER_ZDR=true with OPENROUTER_MAX_PRICE=0; free models often return 404 (no ZDR endpoints). Check OpenRouter ZDR availability or adjust OPENROUTER_ZDR / OPENROUTER_MAX_PRICE.")
+ }
  return {routes,issues}
 }
 export function registry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg)):Route[]{
@@ -82,7 +109,7 @@ export function registry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg
 }
 export function settings(e:NodeJS.ProcessEnv){
  const int=(key:string,fallback:number,max:number,min=1)=>{const raw=e[key]?.trim();const r=z.coerce.number().int().min(min).max(max).safeParse(raw?raw:fallback);return r.success?r.data:0}
- return {timeout:int("AI_TIMEOUT_MS",12000,60000),deadline:int("AI_DEADLINE_MS",50000,60000),attempts:int("AI_MAX_ATTEMPTS",8,16),calls:int("AI_USER_CALLS",80,100000),userTokens:int("AI_USER_TOKENS",500000,2000000000),daily:int("AI_DAILY_MICROS",0,2000000000,0),micros:int("AI_CALL_MICROS",0,1000000000,0),price:z.coerce.number().nonnegative().max(1000).catch(0).parse(e.OPENROUTER_MAX_PRICE)}
+ return {timeout:int("AI_TIMEOUT_MS",12000,60000),deadline:int("AI_DEADLINE_MS",50000,60000),attempts:int("AI_MAX_ATTEMPTS",8,16),calls:int("AI_USER_CALLS",80,100000),userTokens:int("AI_USER_TOKENS",500000,2000000000),daily:int("AI_DAILY_MICROS",0,2000000000,0),micros:int("AI_CALL_MICROS",0,1000000000,0),price:z.coerce.number().nonnegative().max(1000).catch(0).parse(e.OPENROUTER_MAX_PRICE),openrouter:openRouterPolicy(e)}
 }
 export const limits=settings(env)
 const loadedRegistry=inspectRegistry(env)

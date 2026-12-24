@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {inspectRegistry,keys,registry,settings,type Route} from "../src/config/index.js"
+import {inspectRegistry,keys,openRouterPolicy,registry,settings,type Route} from "../src/config/index.js"
 import {createAdapter,Fault,normalize,type Job} from "../src/ai/providers.js"
 import {Router,Unavailable,type Health} from "../src/ai/router.js"
 import {MemoryHealth} from "../src/ai/health.js"
@@ -104,7 +104,7 @@ test("empty env fallbacks, trailing comma order, OpenRouter 402 limit_source, 40
  const warnings:string[]=[]
  const parsed=registry({...env,AI_PROVIDER_ORDER:"gemini,openrouter,"},m=>warnings.push(m))
  assert.equal(parsed.length,3)
- assert.equal(warnings.length,0)
+ assert.equal(warnings.some(w=>w.includes("Unknown provider")),false)
  assert.equal(settings({...env,AI_TIMEOUT_MS:"",AI_DAILY_MICROS:"0",AI_CALL_MICROS:"0"}).timeout,12000)
  assert.equal(settings({...env,AI_DAILY_MICROS:"0"}).daily,0)
  assert.equal(normalize(401,{message:"Invalid key — check API key policy"}).reason,"key")
@@ -173,4 +173,44 @@ test("case-insensitive allowlist, redacted inspectRegistry issues, JSON 402 body
  assert.deepEqual(err.details,["gemini:exhausted:429","openrouter:config:404"])
  assert.equal(err.details.join(" ").includes("gem1"),false)
  assert.equal(err.details.join(" ").includes("open1"),false)
+})
+test("bounded 503 retry, OpenRouter policy flags, fault categories and redacted provider warnings",async()=>{
+ // Single transient 503 retries once on the same route and succeeds.
+ const seen:string[]=[]
+ const retryOk=new Router(storage(),[pool[0],pool[2]],budget,async r=>{
+  seen.push(r.provider)
+  if(seen.length===1)throw new Fault("temporary",1,503,"upstream_overload")
+  return ok
+ })
+ assert.equal(await retryOk.turn("u",fresh())(job),ok.text)
+ assert.deepEqual(seen,["gemini","gemini"])
+ // Two consecutive 503s fail over cleanly to the next route.
+ const seen2:string[]=[]
+ const retryFail=new Router(storage(),[pool[0],pool[2]],budget,async r=>{
+  seen2.push(r.provider)
+  if(r.provider==="gemini")throw new Fault("temporary",1,503,"upstream_overload")
+  return ok
+ })
+ assert.equal(await retryFail.turn("u",fresh())(job),ok.text)
+ assert.deepEqual(seen2,["gemini","gemini","openrouter"])
+ // OpenRouter policy defaults strictly and honors explicit overrides.
+ assert.deepEqual(openRouterPolicy({}),{zdr:true,dataCollection:"deny",allowFallbacks:false,requireParameters:true})
+ const relaxed=openRouterPolicy({OPENROUTER_ZDR:"false",OPENROUTER_DATA_COLLECTION:"allow",OPENROUTER_ALLOW_FALLBACKS:"true",OPENROUTER_REQUIRE_PARAMETERS:"false"})
+ assert.deepEqual(relaxed,{zdr:false,dataCollection:"allow",allowFallbacks:true,requireParameters:false})
+ let sentProvider:Record<string,unknown>|undefined
+ const sendOr=createAdapter(async(_,init)=>{sentProvider=JSON.parse(String(init?.body)).provider;return Response.json({choices:[{finish_reason:"stop",message:{content:ok.text}}]})})
+ await sendOr(pool[2],job,fresh(),0,relaxed)
+ assert.deepEqual(sentProvider,{data_collection:"allow",zdr:false,allow_fallbacks:true,require_parameters:false,max_price:{prompt:0,completion:0}})
+ // Fixed-enum redacted fault categories.
+ assert.equal(normalize(404,{error:{message:"No endpoints found matching your data policy"}}).category,"zdr_or_endpoint_policy")
+ assert.equal(normalize(404,{error:{message:"Function not found for account"}}).category,"account_not_entitled")
+ assert.equal(normalize(404,{error:{message:"model_not_found"}}).category,"model_not_found")
+ assert.equal(normalize(401,{error:{message:"Authentication error"}}).category,"auth_invalid")
+ assert.equal(normalize(503,{error:{message:"Service unavailable"}}).category,"upstream_overload")
+ // Redacted misconfiguration warnings (never echoing keys).
+ const warns:string[]=[]
+ inspectRegistry({...env,GPT_OSS_API_KEYS:"sk-wrong-provider-key",CLOUDFLARE_MODEL:"llama-without-prefix"},m=>warns.push(m))
+ assert.ok(warns.some(w=>w.includes("GPT_OSS_API_KEYS")&&!w.includes("sk-wrong-provider-key")))
+ assert.ok(warns.some(w=>w.includes("CLOUDFLARE_MODEL")))
+ assert.ok(warns.some(w=>w.includes("OPENROUTER_ZDR=true")))
 })

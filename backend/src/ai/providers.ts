@@ -1,11 +1,21 @@
 import {GoogleGenAI} from "@google/genai"
 import {z} from "zod"
-import type {Route} from "../config/index.js"
+import type {OpenRouterPolicy,Route} from "../config/index.js"
 export type Job={system:string,input:string,schema:Record<string,unknown>,language:string,maxTokens?:number,temperature?:number}
 export type Output={text:string,tokens:number}
-export type Adapter=(route:Route,job:Job,signal:AbortSignal,price:number)=>Promise<Output>
+export type Adapter=(route:Route,job:Job,signal:AbortSignal,price:number,openrouter?:OpenRouterPolicy)=>Promise<Output>
+export type FaultCategory=
+ |"safety_refusal"|"auth_invalid"|"in_flight_limit"|"credits_exhausted"
+ |"rate_limited"|"upstream_overload"|"zdr_or_endpoint_policy"|"account_not_entitled"
+ |"model_not_found"|"invalid_account"|"unsupported_param"|"context_exceeded"
+ |"unknown_config"|"unknown_stop"|"unknown_temporary"
 export class Fault extends Error{
- constructor(public reason:"stop"|"exhausted"|"key"|"temporary"|"partial"|"config",public wait?:number,public status?:number){super(reason)}
+ constructor(
+  public reason:"stop"|"exhausted"|"key"|"temporary"|"partial"|"config",
+  public wait?:number,
+  public status?:number,
+  public category?:FaultCategory
+ ){super(reason)}
 }
 function delay(h:Headers,body:string){
  const a=h.get("retry-after")||""
@@ -24,20 +34,27 @@ export function normalize(status:number,data:unknown,h=new Headers()):Fault{
  const wait=delay(h,msg)
  const limitSource=typeof data==="object"&&data!==null?"limit_source" in data?String((data as {limit_source?:unknown}).limit_source):String((data as {error?:{metadata?:{limit_source?:unknown}}})?.error?.metadata?.limit_source??""):""
  const source=limitSource.toLowerCase()
- if(/account[_ -]suspend|suspend|content[_ -]policy|policy[_ -]violation|refusal|moderation|safety|content[_ -]filter|prohibited|abuse|account[_ -]disabled|terms[_ -]of[_ -]service/.test(msg))return new Fault("stop",undefined,status)
- if(status===401||/invalid[_ -](api[_ -])?(key|token)|key.invalid|key.revoked|api key not valid|authentication error|api_key_invalid/.test(msg))return new Fault("key",undefined,status)
- if(status===402&&(source==="openrouter_in_flight_budget"||wait||h.has("retry-after")||/in[_ -]flight/.test(msg)))return new Fault("temporary",wait,status)
- if(status===402||source==="openrouter_credits"||source==="openrouter_key_limit"||/insufficient[_ -](credits?|quota|balance|funds)|credit[s ]*(_| )?(exhausted|depleted)|billing[_ -](hard.limit|quota|exhausted)|daily.limit.exceeded|exceeded your current quota|requestsperday|perdayperproject|balance.too.low/.test(msg))return new Fault("exhausted",wait,status)
- if(status===429||status>=500||status===408||/rate[_ -]limit|overloaded|resource_exhausted|temporar/.test(msg))return new Fault("temporary",wait,status)
- if(status===404||/model[_ -]not[_ -]found|model[_ -]decommissioned|unknown model|unknown name|unsupported parameter|no endpoints found|does not support|json[_ -]schema|response[_ -]format|responsejsonschema|invalid value for|maximum context length|context[_ -]length|invalid account/.test(msg))return new Fault("config",undefined,status)
- if(status>=400&&status<500)return new Fault("stop",undefined,status)
- return new Fault("temporary",wait,status)
+ if(/account[_ -]suspend|suspend|content[_ -]policy|policy[_ -]violation|refusal|moderation|safety|content[_ -]filter|prohibited|abuse|account[_ -]disabled|terms[_ -]of[_ -]service/.test(msg))return new Fault("stop",undefined,status,"safety_refusal")
+ if(status===401||/invalid[_ -](api[_ -])?(key|token)|key.invalid|key.revoked|api key not valid|authentication error|api_key_invalid/.test(msg))return new Fault("key",undefined,status,"auth_invalid")
+ if(status===402&&(source==="openrouter_in_flight_budget"||wait||h.has("retry-after")||/in[_ -]flight/.test(msg)))return new Fault("temporary",wait,status,"in_flight_limit")
+ if(status===402||source==="openrouter_credits"||source==="openrouter_key_limit"||/insufficient[_ -](credits?|quota|balance|funds)|credit[s ]*(_| )?(exhausted|depleted)|billing[_ -](hard.limit|quota|exhausted)|daily.limit.exceeded|exceeded your current quota|requestsperday|perdayperproject|balance.too.low/.test(msg))return new Fault("exhausted",wait,status,"credits_exhausted")
+ if(status===429||/rate[_ -]limit|resource_exhausted/.test(msg))return new Fault("temporary",wait,status,"rate_limited")
+ if(status===502||status===503||status===504||/overloaded|service unavailable|temporar/.test(msg))return new Fault("temporary",wait,status,"upstream_overload")
+ if(status>=500||status===408)return new Fault("temporary",wait,status,"unknown_temporary")
+ if(/no endpoints found|data policy|zero data retention/.test(msg))return new Fault("config",undefined,status,"zdr_or_endpoint_policy")
+ if(/function not found for account|not entitled|not authorized for this model/.test(msg))return new Fault("config",undefined,status,"account_not_entitled")
+ if(/invalid account/.test(msg))return new Fault("config",undefined,status,"invalid_account")
+ if(/maximum context length|context[_ -]length/.test(msg))return new Fault("config",undefined,status,"context_exceeded")
+ if(/unknown name|unsupported parameter|json[_ -]schema|response[_ -]format|responsejsonschema|invalid value for|does not support/.test(msg))return new Fault("config",undefined,status,"unsupported_param")
+ if(status===404||/model[_ -]not[_ -]found|model[_ -]decommissioned|unknown model/.test(msg))return new Fault("config",undefined,status,"model_not_found")
+ if(status>=400&&status<500)return new Fault("stop",undefined,status,"unknown_stop")
+ return new Fault("temporary",wait,status,"unknown_temporary")
 }
 const google="https://generativelanguage.googleapis.com"
 const usage=z.number().int().min(0).max(10000000).catch(0)
 const completion=z.object({choices:z.array(z.object({finish_reason:z.string(),message:z.object({content:z.string().nullable().optional(),refusal:z.unknown().optional(),tool_calls:z.unknown().optional(),function_call:z.unknown().optional()})})).length(1),usage:z.object({total_tokens:usage}).optional()})
 export function createAdapter(transport:typeof fetch=fetch):Adapter{
- return async(r,job,signal,price)=>{
+ return async(r,job,signal,price,openrouter)=>{
  const call=async(url:string,init:RequestInit)=>{
  const resp=await transport(url,{...init,redirect:"error",signal})
  if(resp.status>=300&&resp.status<400)throw new Fault("config")
@@ -70,11 +87,12 @@ export function createAdapter(transport:typeof fetch=fetch):Adapter{
  }
  const urls={openrouter:"https://openrouter.ai/api/v1/chat/completions",cloudflare:"https://api.cloudflare.com/client/v4/accounts/"+r.account+"/ai/v1/chat/completions",nvidia_nim:"https://integrate.api.nvidia.com/v1/chat/completions",groq:"https://api.groq.com/openai/v1/chat/completions"}
  const cap=job.maxTokens??1024
+ const orPolicy:OpenRouterPolicy=openrouter??{zdr:true,dataCollection:"deny",allowFallbacks:false,requireParameters:true}
  const body={model:r.model,messages:[{role:"system",content:job.system},{role:"user",content:job.input}],
  temperature:job.temperature??0.2,
  ...(r.provider==="groq"?{max_completion_tokens:cap}:{max_tokens:cap}),
  ...(r.strict?{response_format:{type:"json_schema",json_schema:{name:"guidance",strict:true,schema:job.schema}}}:{}),
- ...(r.provider==="openrouter"?{provider:{data_collection:"deny",zdr:true,allow_fallbacks:false,require_parameters:true,max_price:{prompt:price,completion:price}}}:{})}
+ ...(r.provider==="openrouter"?{provider:{data_collection:orPolicy.dataCollection,zdr:orPolicy.zdr,allow_fallbacks:orPolicy.allowFallbacks,require_parameters:orPolicy.requireParameters,max_price:{prompt:price,completion:price}}}:{})}
  const resp=await call(urls[r.provider],{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+r.key},body:JSON.stringify(body)})
  const parsed=completion.safeParse(await resp.json())
  if(!parsed.success)throw new Fault("partial")
