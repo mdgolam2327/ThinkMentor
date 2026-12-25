@@ -109,4 +109,13 @@ test("NoticeModal, track-aware AnswerConfirmModal, math formatting and offline e
  assert.equal(area.value,"initial")
  await act(()=>{Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,"value")!.set!.call(area,"draft");area.dispatchEvent(new win.Event("input",{bubbles:true}))})
  assert.equal(text,"draft")
+ // Client intent detection matches backend rules for chip auto-selection.
+ const {detectTypedHintAction}=await import("../frontend/lib/intent.js")
+ assert.equal(detectTypedHintAction("explain only"),"explain")
+ assert.equal(detectTypedHintAction("question ta bujhiye dao"),"explain")
+ assert.equal(detectTypedHintAction("explain this problem"),"explain")
+ assert.equal(detectTypedHintAction("simplify please"),"simplify")
+ assert.equal(detectTypedHintAction("units and common traps"),"edge_cases")
+ assert.equal(detectTypedHintAction("check my approach"),"check_approach")
+ assert.equal(detectTypedHintAction("where am I stuck?"),null)
 })

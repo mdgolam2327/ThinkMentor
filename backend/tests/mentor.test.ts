@@ -159,3 +159,41 @@ test("unlimited hints, explain-only preservation, edge_cases, reviewer failure a
  assert.ok(!fencedAns.reply.includes("secret"))
  assert.equal("internal_scratchpad" in fencedAns,false)
 })
+test("followup intent routing honors explain-only phrases and counts every delivered hint consistently",async()=>{
+ // Explicit explain-only intents inside followup must run as explain (no hint increment).
+ for(const message of ["explain only","explain this problem","question ta bujhiye dao","প্রশ্নটা বুঝিয়ে দাও","प्रश्न समझा दो"]){
+  let n=0
+  const isBn=/[\u0980-\u09ff]/.test(message)
+  const isHi=/[\u0900-\u097f]/.test(message)
+  const text=isBn?"এখানে কী ইনপুট দেওয়া হয়েছে এবং কী ফেরত দিতে হবে তা কি বুঝতে পেরেছ?":isHi?"यहाँ क्या दिया गया है और क्या लौटाना है, क्या यह स्पष्ट है?":techQuestion
+  let seenSystem=""
+  const res=await hintMentor({...techBase,action:"followup",message,hintsGiven:0},async j=>{
+   if(!n++){seenSystem=j.system;return JSON.stringify({internal_scratchpad:"ok",question:text,contains_full_solution:false})}
+   return accept
+  })
+  assert.equal(res.action_used,"explain")
+  assert.equal(res.explainOnly,true)
+  assert.equal(res.hintsGiven,0)
+  assert.match(seenSystem,/EXPLAIN ONLY/i)
+ }
+ // General followup returning a hint increments hintsGiven consistently (0 -> 1 -> 2 across followup + hint).
+ let c=0
+ const first=await hintMentor({...techBase,action:"followup",message:"I'm stuck on nested brackets",hintsGiven:0},async()=>c++?accept:techDraft)
+ assert.equal(first.action_used,"hint")
+ assert.equal(first.explainOnly,false)
+ assert.equal(first.hintsGiven,1)
+ c=0
+ const second=await hintMentor({...techBase,action:"hint",message:"",hintsGiven:first.hintsGiven},async()=>c++?accept:techDraft)
+ assert.equal(second.action_used,"hint")
+ assert.equal(second.hintsGiven,2)
+ // Simplify and edge_cases intents inside followup preserve hintsGiven.
+ c=0
+ const simp=await hintMentor({...techBase,action:"followup",message:"simplify in easier words",hintsGiven:2},async()=>c++?accept:techDraft)
+ assert.equal(simp.action_used,"simplify")
+ assert.equal(simp.explainOnly,true)
+ assert.equal(simp.hintsGiven,2)
+ c=0
+ const edge=await hintMentor({...nonTechBase,action:"followup",message:"units and common traps?",hintsGiven:2},async()=>c++?accept:nonTechDraft)
+ assert.equal(edge.action_used,"edge_cases")
+ assert.equal(edge.hintsGiven,2)
+})

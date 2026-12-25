@@ -1,4 +1,5 @@
 import {z} from "zod"
+import {resolveHintIntent} from "../ai/intent.js"
 import {detectLeak,isDirectAnswerRequest,redactSensitive,stripScratchpad} from "../ai/leakGuard.js"
 import {
  buildAnswerSystemPrompt,
@@ -61,7 +62,7 @@ function schema(fields:string[],types:Record<string,string>){
 const detectLanguage=(text:string,fallback:Language):Language=>/[\u0980-\u09ff]/.test(text)?"bn":/[\u0900-\u097f]/.test(text)?"hi":fallback
 export async function hintMentor(req:HintRequest,call:(job:Job)=>Promise<string>):Promise<HintResult>{
  const lang=detectLanguage(req.message,req.language)
- const canonical=normalizeHintAction(req.action)
+ const canonical=resolveHintIntent(normalizeHintAction(req.action),req.message)
  const explainOnly=canonical==="explain"||canonical==="simplify"
  const redirect=():HintResult=>({
   reply:redirectMessage(lang),

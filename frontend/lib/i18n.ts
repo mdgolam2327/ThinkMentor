@@ -37,6 +37,14 @@ export type Strings={
  offlineBanner:string
  localOnlyBadge:string
  openAnswerCta:string
+ sendingAs:string
+ labelExplain:string
+ labelHint:string
+ labelApproach:string
+ labelSimplified:string
+ labelRedirected:string
+ labelGuiding:string
+ labelSolution:string
 }
 export const strings:Record<Language,Strings>={
  en:{
@@ -89,6 +97,14 @@ export const strings:Record<Language,Strings>={
   offlineBanner:"Backend is unreachable right now. Your local problem and chats remain safe in browser storage.",
   localOnlyBadge:"Local browser storage",
   openAnswerCta:"Open Answer Mode",
+  sendingAs:"Sending as",
+  labelExplain:"Explanation",
+  labelHint:"Hint",
+  labelApproach:"Approach check",
+  labelSimplified:"Simplified",
+  labelRedirected:"Redirected",
+  labelGuiding:"Guiding question",
+  labelSolution:"Solution",
  },
  bn:{
   appSubtitle:"কোডিং, গণিত ও বিজ্ঞান",
@@ -140,6 +156,14 @@ export const strings:Record<Language,Strings>={
   offlineBanner:"ব্যাকএন্ডে এখন পৌঁছানো যাচ্ছে না। তোমার লোকাল সমস্যা ও চ্যাট ব্রাউজার স্টোরেজে নিরাপদ আছে।",
   localOnlyBadge:"শুধু ব্রাউজার ক্যাশ",
   openAnswerCta:"Answer Mode খুলুন",
+  sendingAs:"পাঠানো হচ্ছে",
+  labelExplain:"ব্যাখ্যা",
+  labelHint:"হিন্ট",
+  labelApproach:"পদ্ধতি যাচাই",
+  labelSimplified:"সহজ ব্যাখ্যা",
+  labelRedirected:"Redirected",
+  labelGuiding:"গাইডিং প্রশ্ন",
+  labelSolution:"সমাধান",
  },
  hi:{
   appSubtitle:"कोडिंग, गणित और विज्ञान",
@@ -191,5 +215,13 @@ export const strings:Record<Language,Strings>={
   offlineBanner:"बैकएंड अभी उपलब्ध नहीं है। आपकी लोकल समस्या और चैट ब्राउज़र स्टोरेज में सुरक्षित हैं।",
   localOnlyBadge:"लोकल ब्राउज़र कैश",
   openAnswerCta:"Answer Mode खोलें",
+  sendingAs:"भेजा जा रहा है",
+  labelExplain:"व्याख्या",
+  labelHint:"हिंट",
+  labelApproach:"तरीके की जाँच",
+  labelSimplified:"सरल व्याख्या",
+  labelRedirected:"Redirected",
+  labelGuiding:"मार्गदर्शक प्रश्न",
+  labelSolution:"समाधान",
  },
 }
