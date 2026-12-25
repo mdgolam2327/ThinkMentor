@@ -85,12 +85,12 @@ export function createAdapter(transport:typeof fetch=fetch):Adapter{
  if(parts.some(x=>x.functionCall||x.executableCode))throw new Fault("stop")
  return {text:parts.filter(x=>!x.thought).map(x=>x.text??"").join(""),tokens:usage.parse(result.usageMetadata?.totalTokenCount)}
  }
- const urls={openrouter:"https://openrouter.ai/api/v1/chat/completions",cloudflare:"https://api.cloudflare.com/client/v4/accounts/"+r.account+"/ai/v1/chat/completions",nvidia_nim:"https://integrate.api.nvidia.com/v1/chat/completions",groq:"https://api.groq.com/openai/v1/chat/completions"}
+ const urls={openrouter:"https://openrouter.ai/api/v1/chat/completions",cloudflare:"https://api.cloudflare.com/client/v4/accounts/"+r.account+"/ai/v1/chat/completions",nvidia_nim:"https://integrate.api.nvidia.com/v1/chat/completions",groq:"https://api.groq.com/openai/v1/chat/completions",openai:"https://api.openai.com/v1/chat/completions"}
  const cap=job.maxTokens??1024
  const orPolicy:OpenRouterPolicy=openrouter??{zdr:true,dataCollection:"deny",allowFallbacks:false,requireParameters:true}
  const body={model:r.model,messages:[{role:"system",content:job.system},{role:"user",content:job.input}],
  temperature:job.temperature??0.2,
- ...(r.provider==="groq"?{max_completion_tokens:cap}:{max_tokens:cap}),
+ ...(r.provider==="groq"||r.provider==="openai"?{max_completion_tokens:cap}:{max_tokens:cap}),
  ...(r.strict?{response_format:{type:"json_schema",json_schema:{name:"guidance",strict:true,schema:job.schema}}}:{}),
  ...(r.provider==="openrouter"?{provider:{data_collection:orPolicy.dataCollection,zdr:orPolicy.zdr,allow_fallbacks:orPolicy.allowFallbacks,require_parameters:orPolicy.requireParameters,max_price:{prompt:price,completion:price}}}:{})}
  const resp=await call(urls[r.provider],{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+r.key},body:JSON.stringify(body)})

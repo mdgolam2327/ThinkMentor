@@ -207,10 +207,38 @@ test("bounded 503 retry, OpenRouter policy flags, fault categories and redacted 
  assert.equal(normalize(404,{error:{message:"model_not_found"}}).category,"model_not_found")
  assert.equal(normalize(401,{error:{message:"Authentication error"}}).category,"auth_invalid")
  assert.equal(normalize(503,{error:{message:"Service unavailable"}}).category,"upstream_overload")
- // Redacted misconfiguration warnings (never echoing keys).
+ // Redacted misconfiguration warnings (never echoing keys) and strict Groq/OpenAI key separation.
  const warns:string[]=[]
- inspectRegistry({...env,GPT_OSS_API_KEYS:"sk-wrong-provider-key",CLOUDFLARE_MODEL:"llama-without-prefix"},m=>warns.push(m))
- assert.ok(warns.some(w=>w.includes("GPT_OSS_API_KEYS")&&!w.includes("sk-wrong-provider-key")))
+ const skipped=inspectRegistry({...env,GPT_OSS_API_KEYS:"sk-wrong-provider-key",CLOUDFLARE_MODEL:"llama-without-prefix"},m=>warns.push(m))
+ assert.equal(skipped.routes.some(r=>r.provider==="groq"),false)
+ assert.ok(warns.some(w=>w.includes("GPT_OSS_API_KEYS")&&w.includes("OPENAI_API_KEY")&&!w.includes("sk-wrong-provider-key")))
  assert.ok(warns.some(w=>w.includes("CLOUDFLARE_MODEL")))
  assert.ok(warns.some(w=>w.includes("OPENROUTER_ZDR=true")))
+ // GROQ_API_KEYS preferred over legacy GPT_OSS_API_KEYS, and OpenAI opt-in stays isolated.
+ const groqPref=registry({...env,AI_ALLOWED_PROVIDERS:"groq",AI_PROVIDER_ORDER:"groq",GROQ_API_KEYS:"gsk_fixture_key",GPT_OSS_API_KEYS:"sk-should-not-win"})
+ assert.equal(groqPref.length,1)
+ assert.equal(groqPref[0].provider,"groq")
+ assert.equal(groqPref[0].key,"gsk_fixture_key")
+ // Default order omits openai unless explicitly opted in; cross-provider keys are skipped.
+ assert.equal(registry({...env,OPENAI_API_KEY:"sk-fixture-openai",OPENAI_MODEL:"gpt-4o-mini"}).some(r=>r.provider==="openai"),false)
+ const oaWarns:string[]=[]
+ const oa=inspectRegistry({...env,AI_ALLOWED_PROVIDERS:"openai",AI_PROVIDER_ORDER:"openai",OPENAI_API_KEY:"gsk_wrong,sk-or-wrong,sk-valid-fixture",OPENAI_MODEL:"gpt-4o-mini"},m=>oaWarns.push(m))
+ assert.equal(oa.routes.length,1)
+ assert.equal(oa.routes[0].provider,"openai")
+ assert.equal(oa.routes[0].key,"sk-valid-fixture")
+ assert.equal(oaWarns.length,2)
+ assert.ok(oaWarns.every(w=>!w.includes("gsk_wrong")&&!w.includes("sk-or-wrong")))
+ // OpenAI adapter hits official endpoint with max_completion_tokens and Bearer header.
+ let oaUrl=""
+ let oaBody:Record<string,unknown>={}
+ let oaAuth=""
+ const sendOa=createAdapter(async(url,init)=>{
+  oaUrl=String(url);oaBody=JSON.parse(String(init?.body));oaAuth=new Headers(init?.headers).get("authorization")||""
+  return Response.json({choices:[{finish_reason:"stop",message:{content:ok.text}}]})
+ })
+ await sendOa(oa.routes[0],job,fresh(),0)
+ assert.equal(oaUrl,"https://api.openai.com/v1/chat/completions")
+ assert.equal(oaAuth,"Bearer sk-valid-fixture")
+ assert.equal(oaBody.max_completion_tokens,1024)
+ assert.equal(oaBody.max_tokens,undefined)
 })

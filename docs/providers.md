@@ -10,9 +10,10 @@ All AI SDKs, keys, routing rules, circuit breakers, and budgets live exclusively
 | `openrouter` | `OPENROUTER_API_KEYS` | `OPENROUTER_MODEL` | `https://openrouter.ai/api/v1/chat/completions` |
 | `cloudflare` | `CLOUDFLARE_API_KEYS` | `CLOUDFLARE_MODEL` | `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions` |
 | `nvidia_nim` | `NVIDIA_NIM_API_KEYS` | `NVIDIA_NIM_MODEL` | `https://integrate.api.nvidia.com/v1/chat/completions` |
-| `groq` | `GPT_OSS_API_KEYS` | `GPT_OSS_MODEL` | `https://api.groq.com/openai/v1/chat/completions` (default: `openai/gpt-oss-20b`; `openai/gpt-oss-120b` also supported if available on your account) |
+| `groq` | `GROQ_API_KEYS` (preferred) or `GPT_OSS_API_KEYS` (legacy alias) | `GPT_OSS_MODEL` | `https://api.groq.com/openai/v1/chat/completions` (Groq `gsk_...` keys only; default model `openai/gpt-oss-20b`; `openai/gpt-oss-120b` also supported if available) |
+| `openai` *(optional, opt-in)* | `OPENAI_API_KEY` (or `OPENAI_API_KEYS`) | `OPENAI_MODEL` | `https://api.openai.com/v1/chat/completions` (OpenAI `sk-...` keys only; omitted from default order unless explicitly added to both `AI_PROVIDER_ORDER` and `AI_ALLOWED_PROVIDERS`) |
 
-`GPT_OSS_API_KEYS` stores **Groq** credentials. No separate OpenAI account or `OPENAI_API_KEY` is required.
+Keys are strictly isolated by provider: `sk-...` keys placed in `GROQ_API_KEYS`/`GPT_OSS_API_KEYS` are skipped with a redacted warning (never sent to Groq), and `gsk_...` / `sk-or-...` keys placed in `OPENAI_API_KEY` are skipped (never sent to OpenAI).
 
 Check each provider's live model catalog and pricing before filling model variables (for example: Google AI Studio for current Gemini Flash free/paid models, OpenRouter model list for zero-data-retention/free endpoints, Cloudflare Workers AI `@cf/...` IDs, NVIDIA NIM catalog IDs, and Groq `openai/gpt-oss-20b` / `openai/gpt-oss-120b`).
 
@@ -48,7 +49,7 @@ Other safety limits:
 - `AI_DEADLINE_MS=50000` (overall turn budget)
 - `AI_MAX_ATTEMPTS=8` (generation + review + rewrite combined)
 - `AI_USER_CALLS=80` / `AI_USER_TOKENS=500000` (UTC daily per-student caps)
-- `OPENROUTER_MAX_PRICE=0` (USD per million prompt/completion tokens; `0` restricts OpenRouter to free endpoints alongside `data_collection: "deny"`, `zdr: true`, `allow_fallbacks: false`, and `require_parameters: true`)
+- `OPENROUTER_MAX_PRICE=0` (USD per million prompt/completion tokens; `0` restricts OpenRouter to free endpoints alongside `OPENROUTER_ZDR=true`, `OPENROUTER_DATA_COLLECTION=deny`, `OPENROUTER_ALLOW_FALLBACKS=false`, and `OPENROUTER_REQUIRE_PARAMETERS=true`). Check live ZDR + free model availability via `GET https://openrouter.ai/api/v1/endpoints/zdr` (at last check on Dec 25, 2026, only `z-ai/glm-5.3:free` offered a `max_price=0` ZDR chat endpoint supporting `max_tokens`, `temperature`, `response_format`, and `structured_outputs`; other free models return `404` under strict ZDR unless you choose a ZDR-eligible model/price or explicitly relax `OPENROUTER_ZDR=false`).
 - `AI_CURATED_SELECTION=false` (when `true`, uses only public catalog cues + action enum to pick between reviewed prompts; if all routes are unavailable, falls back to the approved static prompt)
 
 Note: Gemini free-tier prompts may be used by Google to improve products. Only list providers in `AI_ALLOWED_PROVIDERS` whose data-handling terms match your policy. Never send email addresses, UIDs, OTPs, tokens, or unrelated conversations.
