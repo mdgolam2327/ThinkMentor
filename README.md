@@ -11,7 +11,7 @@ There is **no database, no login/account, no Supabase, and no server-side chat h
 ## Architecture
 
 - `frontend/` — Next.js App Router, React, Tailwind CSS, Zod, optional lazy-loaded Monaco editor (plain-text fallback). Separate `localStorage` keys for pinned problem, language, `hintsGiven`, `hintMessages`, and `answerMessages`.
-- `backend/` — Standalone Express 5 + TypeScript stateless API with Zod validation, CORS allowlist, rate limiting, `MemoryHealth` circuit breaker/budgets, **Hint & Explain Mode** (`stripScratchpad` + `leakGuard` + independent reviewer), **Answer Mode**, and 5-provider AI fallback rotation (`gemini`, `openrouter`, `cloudflare`, `nvidia_nim`, `groq` via `GPT_OSS_API_KEYS`).
+- `backend/` — Standalone Express 5 + TypeScript stateless API with Zod validation, CORS allowlist, rate limiting, `MemoryHealth` circuit breaker/budgets, **Hint & Explain Mode** (`stripScratchpad` + `leakGuard` + independent reviewer), **Answer Mode**, and multi-provider AI fallback rotation (`gemini`, `cloudflare`, `nvidia_nim`, `groq`, plus optional opt-in `openai`).
 - `scripts/` — `run.mjs` (runs both apps together) and `doctor.mjs` (safe redacted env check).
 - `docs/` — Setup, API contract, AI provider rotation, deployment, and troubleshooting.
 

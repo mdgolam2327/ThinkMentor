@@ -28,11 +28,13 @@ export const config={
  origins:value("ALLOWED_ORIGINS").split(",").map(x=>x.trim()).filter(x=>/^https?:\/\//.test(x)&&URL.canParse(x)&&new URL(x).origin===x),
 }
 const vars={
- gemini:["GEMINI_API_KEY","GEMINI_MODEL"],openrouter:["OPENROUTER_API_KEYS","OPENROUTER_MODEL"],
- cloudflare:["CLOUDFLARE_API_KEYS","CLOUDFLARE_MODEL"],nvidia_nim:["NVIDIA_NIM_API_KEYS","NVIDIA_NIM_MODEL"],
- groq:["GPT_OSS_API_KEYS","GPT_OSS_MODEL"],openai:["OPENAI_API_KEY","OPENAI_MODEL"]
+ gemini:["GEMINI_API_KEY","GEMINI_MODEL"],
+ cloudflare:["CLOUDFLARE_API_KEYS","CLOUDFLARE_MODEL"],
+ nvidia_nim:["NVIDIA_NIM_API_KEYS","NVIDIA_NIM_MODEL"],
+ groq:["GPT_OSS_API_KEYS","GPT_OSS_MODEL"],
+ openai:["OPENAI_API_KEY","OPENAI_MODEL"],
 } as const
-const defaultOrder=["gemini","openrouter","cloudflare","nvidia_nim","groq"] as const
+const defaultOrder=["gemini","cloudflare","nvidia_nim","groq"] as const
 export type Provider=keyof typeof vars
 export type Route={provider:Provider,key:string,model:string,account?:string,k:string,g:string,languages:string[],context:number,strict:boolean}
 export function keys(raw:string):string[]{
@@ -42,27 +44,6 @@ export function keys(raw:string):string[]{
 }
 const slot=z.strictObject({group:z.string().regex(/^[\w-]{1,64}$/).optional(),account:z.string().regex(/^[a-f0-9]{32}$/i).optional(),languages:z.array(z.enum(["en","bn","hi"])).optional(),context:z.number().int().positive().optional(),strict:z.boolean().optional()})
 export type RegistryResult={routes:Route[],issues:string[]}
-const boolFlag=(raw:string|undefined,fallback:boolean)=>{
- const v=raw?.trim().toLowerCase()
- if(v==="true"||v==="1")return true
- if(v==="false"||v==="0")return false
- return fallback
-}
-export type OpenRouterPolicy={
- zdr:boolean
- dataCollection:"deny"|"allow"
- allowFallbacks:boolean
- requireParameters:boolean
-}
-export function openRouterPolicy(e:NodeJS.ProcessEnv):OpenRouterPolicy{
- const dc=e.OPENROUTER_DATA_COLLECTION?.trim().toLowerCase()==="allow"?"allow":"deny"
- return {
-  zdr:boolFlag(e.OPENROUTER_ZDR,true),
-  dataCollection:dc,
-  allowFallbacks:boolFlag(e.OPENROUTER_ALLOW_FALLBACKS,false),
-  requireParameters:boolFlag(e.OPENROUTER_REQUIRE_PARAMETERS,true),
- }
-}
 export function inspectRegistry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg)):RegistryResult{
  const issues:string[]=[]
  const note=(msg:string)=>{issues.push(msg);warn(msg)}
@@ -95,12 +76,12 @@ export function inspectRegistry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.w
   creds.forEach((key,i)=>{
    // Never send a credential belonging to another provider across endpoints.
    if(name==="groq"&&/^sk-/i.test(key)){
-    const target=/^sk-or-/i.test(key)?"OPENROUTER_API_KEYS (provider: openrouter)":"OPENAI_API_KEY (provider: openai)"
+    const target=/^sk-or-/i.test(key)?"another supported provider (OpenRouter has been removed)":"OPENAI_API_KEY (provider: openai)"
     note(`${sourceKeyName} slot ${i} contains a non-Groq sk- key and was skipped; Groq keys start with gsk_. Use ${target} instead.`)
     return
    }
    if(name==="openai"&&/^(gsk_|sk-or-)/i.test(key)){
-    const target=/^gsk_/i.test(key)?"GROQ_API_KEYS / GPT_OSS_API_KEYS (provider: groq)":"OPENROUTER_API_KEYS (provider: openrouter)"
+    const target=/^gsk_/i.test(key)?"GROQ_API_KEYS / GPT_OSS_API_KEYS (provider: groq)":"another supported provider (OpenRouter has been removed)"
     note(`${sourceKeyName} slot ${i} contains a non-OpenAI key and was skipped. Use ${target} instead.`)
     return
    }
@@ -112,10 +93,6 @@ export function inspectRegistry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.w
   })
  }
  if(!routes.length&&!issues.length)issues.push("No provider is present in both AI_PROVIDER_ORDER and AI_ALLOWED_PROVIDERS")
- const orPol=openRouterPolicy(e),orPrice=z.coerce.number().nonnegative().max(1000).catch(0).parse(e.OPENROUTER_MAX_PRICE)
- if(routes.some(r=>r.provider==="openrouter")&&orPol.zdr&&orPrice===0){
-  warn("OpenRouter has OPENROUTER_ZDR=true with OPENROUTER_MAX_PRICE=0; most free models return 404 (no ZDR endpoints). Check https://openrouter.ai/api/v1/endpoints/zdr or explicitly adjust OPENROUTER_ZDR / OPENROUTER_MAX_PRICE.")
- }
  return {routes,issues}
 }
 export function registry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg)):Route[]{
@@ -123,7 +100,7 @@ export function registry(e:NodeJS.ProcessEnv,warn=(msg:string)=>console.warn(msg
 }
 export function settings(e:NodeJS.ProcessEnv){
  const int=(key:string,fallback:number,max:number,min=1)=>{const raw=e[key]?.trim();const r=z.coerce.number().int().min(min).max(max).safeParse(raw?raw:fallback);return r.success?r.data:0}
- return {timeout:int("AI_TIMEOUT_MS",12000,60000),deadline:int("AI_DEADLINE_MS",50000,60000),attempts:int("AI_MAX_ATTEMPTS",8,16),calls:int("AI_USER_CALLS",80,100000),userTokens:int("AI_USER_TOKENS",500000,2000000000),daily:int("AI_DAILY_MICROS",0,2000000000,0),micros:int("AI_CALL_MICROS",0,1000000000,0),price:z.coerce.number().nonnegative().max(1000).catch(0).parse(e.OPENROUTER_MAX_PRICE),openrouter:openRouterPolicy(e)}
+ return {timeout:int("AI_TIMEOUT_MS",12000,60000),deadline:int("AI_DEADLINE_MS",50000,60000),attempts:int("AI_MAX_ATTEMPTS",8,16),calls:int("AI_USER_CALLS",80,100000),userTokens:int("AI_USER_TOKENS",500000,2000000000),daily:int("AI_DAILY_MICROS",0,2000000000,0),micros:int("AI_CALL_MICROS",0,1000000000,0)}
 }
 export const limits=settings(env)
 const loadedRegistry=inspectRegistry(env)

@@ -9,7 +9,7 @@
   - `NODE_ENV=production`
   - `TRUST_PROXY=1`
   - `ALLOWED_ORIGINS=https://your-frontend.vercel.app`
-  - AI provider keys, `AI_PROVIDER_ORDER`, `AI_ALLOWED_PROVIDERS`, `AI_ROUTE_CONFIG`, `AI_CALL_MICROS`, `AI_DAILY_MICROS`, `OPENROUTER_MAX_PRICE`
+  - AI provider keys, `AI_PROVIDER_ORDER`, `AI_ALLOWED_PROVIDERS`, `AI_ROUTE_CONFIG`, `AI_CALL_MICROS`, `AI_DAILY_MICROS`
 
 Note: route health/circuit-breaker state and daily budget counters live in memory (`MemoryHealth`), so they reset on process restart or redeploy.
 

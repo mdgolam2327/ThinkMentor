@@ -21,7 +21,7 @@ let passed=0
 for(const r of routes){
  const start=Date.now()
  try{
-  const out=await send(r,job,AbortSignal.timeout(limits.timeout||12000),limits.price,limits.openrouter)
+  const out=await send(r,job,AbortSignal.timeout(limits.timeout||12000))
   passed++
   console.log(`PASS | ${r.provider} | ${r.k.slice(0,10)} | model=${r.model} | ${Date.now()-start}ms | tokens=${out.tokens}`)
  }catch(e){

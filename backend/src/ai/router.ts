@@ -41,7 +41,7 @@ export class Router{
      try{
       signal.throwIfAborted()
       attempts++
-      const out=await this.send(r,job,signal,b.price,b.openrouter)
+      const out=await this.send(r,job,signal)
       signal.throwIfAborted()
       result.tokens=out.tokens
       return out.text
